@@ -307,15 +307,15 @@ class SAMTrainer:
         for epoch in range(self.current_epoch, num_epochs):
             self.current_epoch = epoch
             
-            print(f"\n{'='*50}")
+            print(f"\n{'='*50}") # 打印分割线
             print(f"Epoch {epoch+1}/{num_epochs}")
-            print(f"{'='*50}")
+            print(f"{'='*50}") # 打印分割线
             
             # 训练
             train_loss, train_dice = self.train_epoch(train_loader)
             
             # 验证（根据间隔）
-            val_loss, val_dice = 0, 0
+            val_loss, val_dice = 0, 0 # 防止除零错误
             if val_loader and (epoch + 1) % self.eval_interval == 0:
                 val_loss, val_dice = self.validate(val_loader)
             

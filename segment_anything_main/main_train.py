@@ -91,27 +91,16 @@ def load_sam_model(config):
     return sam
 
 
-
-
-def parse_args():
-    """解析命令行参数"""
-    parser = argparse.ArgumentParser(description='Fine-tune SAM model')
-    parser.add_argument('--config', type=str, default='config/train_config.yaml',
-                       help='Path to config file')
-    parser.add_argument('--resume', type=str, default=None,
-                       help='Path to checkpoint to resume from')
-    parser.add_argument('--eval-only', action='store_true',
-                       help='Only evaluate on test set')
-    parser.add_argument('--test-only', action='store_true',
-                       help='Only test on test set')
+if __name__ == "__main__":
+    # 构造参数
+    config='segment_anything_main/finetune/config/train_config.yaml'
+    resume=None
+    eval_only=False
+    test_only=False
     
-    return parser.parse_args()
-
-
-def main(params):
-    
+    #主训练和评估流程
     # 加载配置
-    with open(params.config, 'r', encoding='utf-8') as f:
+    with open(config, 'r', encoding='utf-8') as f:
         config = yaml.safe_load(f)
     
     # 创建数据加载器
@@ -121,32 +110,12 @@ def main(params):
     sam = load_sam_model(config)
     
     # 创建训练器
-    trainer = SAMTrainer(sam, params.config)
+    trainer = SAMTrainer(sam, config)
     
     # 恢复检查点
-    if params.resume:
-        trainer.load_checkpoint(params.resume)
-        print(f"Resumed from checkpoint: {params.resume}")
-
-    if params.eval_only:
-        if val_loader: 
-
-            print("\nEvaluating on validation set...")
-            val_loss, val_dice = trainer.validate(val_loader)
-            print(f"Validation Loss: {val_loss:.4f}, Dice: {val_dice:.4f}")
-        else:
-            print("No validation set provided")
-        return
-    
-    # 仅测试模式
-    if params.test_only:
-        if test_loader:
-            print("\nTesting on test set...")
-            test_loss, test_dice = trainer.test(test_loader)
-            print(f"Test Loss: {test_loss:.4f}, Dice: {test_dice:.4f}")
-        else:
-            print("No test set provided")
-        return
+    if resume:
+        trainer.load_checkpoint(resume)
+        print(f"Resumed from checkpoint: {resume}")
     
     # 正常训练模式
     print("开始训练...")
@@ -158,17 +127,24 @@ def main(params):
         test_loss, test_dice = trainer.test(test_loader)
         print(f"最终测试结果 - Loss: {test_loss:.4f}, Dice: {test_dice:.4f}")
     
-    print("训练和评估完成！")
 
 
+    # 仅评估模式
+    if eval_only:
+        if val_loader: 
+            print("\nEvaluating on validation set...")
+            val_loss, val_dice = trainer.validate(val_loader)
+            print(f"Validation Loss: {val_loss:.4f}, Dice: {val_dice:.4f}")
+        else:
+            print("No validation set provided")
 
-if __name__ == "__main__":
-    # 构造参数
-    params= argparse.Namespace(
-        config='segment_anything_main/finetune/config/train_config.yaml',
-        resume=None,
-        eval_only=False,
-        test_only=False
-    )
+    # 仅测试模式
+    if test_only:
+        if test_loader:
+            print("\nTesting on test set...")
+            test_loss, test_dice = trainer.test(test_loader)
+            print(f"Test Loss: {test_loss:.4f}, Dice: {test_dice:.4f}")
+        else:
+            print("No test set provided")
+    
 
-    main(params=params)

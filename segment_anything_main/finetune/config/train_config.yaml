@@ -33,7 +33,7 @@ train:
 # 优化器
 optimizer:
   type: "AdamW"
-  betas: [0.9, 0.999] #
+  betas: [0.9, 0.999]
   
 # 学习率调度器
 scheduler:

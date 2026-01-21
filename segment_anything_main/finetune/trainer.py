@@ -23,7 +23,7 @@ class SAMTrainer:
         """
         self.model = model
         self.device = torch.device('cuda' if torch.cuda.is_available() else 'cpu')
-        self.model.to(self.device)
+        self.model.to(self.device) 
         
         # 加载配置
         with open(config_path, 'r',encoding='utf-8') as f:
@@ -118,6 +118,7 @@ class SAMTrainer:
         dice = (2. * intersection + smooth) / (union + smooth)
         return 1 - dice
     
+
     def train_epoch(self, train_loader):
         """训练一个epoch"""
         self.model.train()
@@ -300,6 +301,7 @@ class SAMTrainer:
         
         print(f"Loaded checkpoint from epoch {checkpoint['epoch']}")
     
+
     def train(self, train_loader, val_loader=None):
         """主训练循环"""
         num_epochs = self.config['train']['epochs']
@@ -309,7 +311,7 @@ class SAMTrainer:
             
             print(f"\n{'='*50}") # 打印分割线
             print(f"Epoch {epoch+1}/{num_epochs}")
-            print(f"{'='*50}") # 打印分割线
+            print(f"{'='*50}") 
             
             # 训练
             train_loss, train_dice = self.train_epoch(train_loader)

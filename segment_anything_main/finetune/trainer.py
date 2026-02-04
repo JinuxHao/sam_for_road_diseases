@@ -26,9 +26,9 @@ class SAMTrainer:
         self.model.to(self.device) 
         
         # 加载配置
-        with open(config_path, 'r',encoding='utf-8') as f:
-            self.config = yaml.safe_load(f)
-        
+        # with open(config_path, 'r',encoding='utf-8') as f:
+        self.config = config_path
+
         # 冻结部分参数
         self.freeze_parameters()
         
@@ -56,21 +56,21 @@ class SAMTrainer:
     def freeze_parameters(self):
         """根据配置冻结参数"""
         freeze_config = self.config['model']['freeze']
-        
+
+        # 只冻结 image_encoder
         if freeze_config.get('image_encoder', True):
             for param in self.model.image_encoder.parameters():
                 param.requires_grad = False
             print("Frozen image encoder")
-        
-        if freeze_config.get('prompt_encoder', True):
-            for param in self.model.prompt_encoder.parameters():
-                param.requires_grad = False
-            print("Frozen prompt encoder")
-        
-        if not freeze_config.get('mask_decoder', False):
-            for param in self.model.mask_decoder.parameters():
-                param.requires_grad = True
-            print("Training mask decoder")
+
+        # prompt_encoder 和 mask_decoder 都要训练
+        for param in self.model.prompt_encoder.parameters():
+            param.requires_grad = True
+        print("Training prompt encoder")
+
+        for param in self.model.mask_decoder.parameters():
+            param.requires_grad = True
+        print("Training mask decoder")
     
     def setup_optimizer(self):
         """设置优化器和学习率调度器"""
@@ -106,18 +106,32 @@ class SAMTrainer:
                 gamma=0.1
             )
     
-    def dice_loss(self, pred, target):
-        """Dice损失函数"""
-        smooth = 1.0
+    def dice_loss(self, pred, target, weight_fg=0.8, weight_bg=0.2, smooth=1.0):
+        """
+        加权Dice损失函数，适用于前景占比小的分割任务
+        weight_fg: 前景权重
+        weight_bg: 背景权重
+        """
         pred_flat = pred.view(-1)
         target_flat = target.view(-1)
-        
-        intersection = (pred_flat * target_flat).sum()
-        union = pred_flat.sum() + target_flat.sum()
-        
-        dice = (2. * intersection + smooth) / (union + smooth)
-        return 1 - dice
-    
+
+        # 前景和背景掩码
+        fg_mask = target_flat == 1
+        bg_mask = target_flat == 0
+
+        # 前景Dice
+        intersection_fg = (pred_flat[fg_mask] * target_flat[fg_mask]).sum()
+        union_fg = pred_flat[fg_mask].sum() + target_flat[fg_mask].sum()
+        dice_fg = (2. * intersection_fg + smooth) / (union_fg + smooth)
+
+        # 背景Dice
+        intersection_bg = (pred_flat[bg_mask] * target_flat[bg_mask]).sum()
+        union_bg = pred_flat[bg_mask].sum() + target_flat[bg_mask].sum()
+        dice_bg = (2. * intersection_bg + smooth) / (union_bg + smooth)
+
+        # 加权求和
+        dice = weight_fg * dice_fg + weight_bg * dice_bg
+        return 1 - dice    
 
     def train_epoch(self, train_loader):
         """训练一个epoch"""
@@ -137,9 +151,10 @@ class SAMTrainer:
             bbox = batch['bbox'].to(self.device)
 
             # 查看输入数据的形状
-            # print("point_coords shape:", point_coords.shape)
-            # print("point_labels shape:", point_labels.shape)
-            # print("bbox shape:", bbox.shape)
+            # print("图片尺寸：", image.shape)# 应是[batch_size, 3, 1024, 1024]
+            # print("掩码尺寸：", gt_mask.shape)# 应是[batch_size, 1, 1024, 1024]（二值掩码）
+            # print("掩码均值:", gt_mask.mean())   # 若均值≈0，说明病害区域占比极低
+
 
             # 前向传播
             image_embeddings = self.model.image_encoder(image)

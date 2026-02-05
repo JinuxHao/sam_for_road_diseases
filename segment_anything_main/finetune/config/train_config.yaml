@@ -5,7 +5,7 @@ data:
     train: "D:\\Download\\CodeSpace\\SAM_Road_diseases\\road_disease_dataset\\annotations\\train.json"
     val: "D:\\Download\\CodeSpace\\SAM_Road_diseases\\road_disease_dataset\\annotations\\val.json"
     test: "D:\\Download\\CodeSpace\\SAM_Road_diseases\\road_disease_dataset\\annotations\\test.json"
-  batch_size: 2
+  batch_size: 16
   num_workers: 4
   image_size: 1024
   

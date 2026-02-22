@@ -17,7 +17,7 @@ from PyQt6.QtCore import (
 # =============================================================================
 # 路径与参数设置
 SAM_PATH = "segment_anything_main"
-CHECKPOINTS_PATH = "segment_anything_main/vit_model/sam_vit_b_01ec64.pth"
+CHECKPOINTS_PATH = "D:\\Download\\CodeSpace\\SAM_Road_diseases\\models\\best_model.pth"
 MODEL_TYPE = "vit_b"
 # =============================================================================
 
@@ -29,17 +29,14 @@ if PROJECT_ROOT not in sys.path:
 # 集成本地训练好的SAM模型
 class DiseaseDetectionModel:
     def __init__(self, sam_checkpoint, model_type):
-        # 导入权重文件
-        # SAM_CHECKPOINTS = "D:\\Download\\CodeSpace\\GitFiles\\sam_for_road_diseases\\segment_anything_main\\runs\\sam_b1\\checkpoints\\best_model.pth"
-        # model_type = "vit_b"
-
         #导入SAM相关模块
         sys.path.append(SAM_PATH)
         from segment_anything_main.segment_anything import sam_model_registry, SamPredictor
         
         self.model_type = model_type
         self.device = torch.device('cuda' if torch.cuda.is_available() else 'cpu')
-        self.sam = sam_model_registry[model_type](checkpoint=sam_checkpoint)
+        # 加载权重并映射到CPU
+        self.sam = sam_model_registry[model_type](checkpoint=sam_checkpoint.model_state_dict) 
         self.sam.to(self.device)
         self.predictor = SamPredictor(self.sam)
 
@@ -128,6 +125,7 @@ class ImageLabel(QLabel):
             painter.setPen(pen)
             painter.drawRect(QRect(self.start_point, self.end_point))
 
+    # 鼠标事件处理用于绘制提示框
     def mousePressEvent(self, ev):
         if ev.button() == Qt.MouseButton.LeftButton and not self.original_pixmap.isNull():
             self.drawing = True
@@ -174,7 +172,7 @@ class RoadDiseaseDetector(QMainWindow):
     def __init__(self):
         super().__init__()
         self.setWindowTitle("道路病害分割识别系统")
-        self.resize(1200, 800)
+        self.resize(1000, 600)
         # 模型路径和类型请根据实际情况修改
         sam_checkpoint = CHECKPOINTS_PATH
         model_type = MODEL_TYPE

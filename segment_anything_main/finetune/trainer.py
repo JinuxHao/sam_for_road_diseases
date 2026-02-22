@@ -279,27 +279,27 @@ class SAMTrainer:
     
     def save_checkpoint(self, epoch, loss, is_best=False):
         """保存检查点"""
-        checkpoint = {
-            'epoch': epoch,
-            'model_state_dict': self.model.state_dict(),
-            'optimizer_state_dict': self.optimizer.state_dict(),
-            'scheduler_state_dict': self.scheduler.state_dict() if self.scheduler else None,
-            'loss': loss,
-            'config': self.config
-        }
+        # checkpoint = {
+        #     'epoch': epoch,
+        #     'model_state_dict': self.model.state_dict(),
+        #     'optimizer_state_dict': self.optimizer.state_dict(),
+        #     'scheduler_state_dict': self.scheduler.state_dict() if self.scheduler else None,
+        #     'loss': loss,
+        #     'config': self.config
+        # }
         
         checkpoint_path = os.path.join(
             self.config['train']['checkpoint_dir'],
             f'checkpoint_epoch_{epoch}.pth'
         )
-        torch.save(checkpoint, checkpoint_path)
+        torch.save(self.model.state_dict(), checkpoint_path)
         
         if is_best:
             best_path = os.path.join(
                 self.config['train']['checkpoint_dir'],
                 'best_model.pth'
             )
-            torch.save(checkpoint, best_path)
+            torch.save(self.model.state_dict(), best_path)
             print(f"Saved best model with loss: {loss:.4f}")
     
     def load_checkpoint(self, checkpoint_path):

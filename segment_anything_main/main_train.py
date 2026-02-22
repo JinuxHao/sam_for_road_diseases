@@ -13,6 +13,8 @@ sys.path.append(os.path.dirname(os.path.abspath(__file__)))
 from finetune.dataset import SAMDataset
 from finetune.trainer import SAMTrainer
 
+CONFIG_PATH = 'segment_anything_main/finetune/config/train_config.yaml'
+
 
 def create_dataloaders(config):
     """创建训练、验证和测试数据加载器"""
@@ -93,7 +95,7 @@ def load_sam_model(config):
 
 if __name__ == "__main__":
     # 构造参数
-    config='segment_anything_main/finetune/config/train_config.yaml'
+    config=CONFIG_PATH
     resume=None
     eval_only=False
     test_only=False

@@ -6,7 +6,7 @@ import numpy as np
 
 
 def get_train_transform(image_size=1024):
-    """获取训练数据增强"""
+    """训练数据增强"""
 
     return A.Compose(
         [

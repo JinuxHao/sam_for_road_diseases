@@ -36,7 +36,7 @@ class DiseaseDetectionModel:
         self.model_type = model_type
         self.device = torch.device('cuda' if torch.cuda.is_available() else 'cpu')
         # 加载权重并映射到CPU
-        self.sam = sam_model_registry[model_type](checkpoint=sam_checkpoint.model_state_dict) 
+        self.sam = sam_model_registry[model_type](checkpoint=sam_checkpoint) 
         self.sam.to(self.device)
         self.predictor = SamPredictor(self.sam)
 

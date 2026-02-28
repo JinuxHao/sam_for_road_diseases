@@ -155,7 +155,6 @@ class SAMTrainer:
             # print("掩码尺寸：", gt_mask.shape)# 应是[batch_size, 1, 1024, 1024]（二值掩码）
             # print("掩码均值:", gt_mask.mean())   # 若均值≈0，说明病害区域占比极低
 
-
             # 前向传播
             image_embeddings = self.model.image_encoder(image)
             

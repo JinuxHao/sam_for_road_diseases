@@ -103,5 +103,6 @@ def _build_sam(
     if checkpoint is not None:
         with open(checkpoint, "rb") as f:
             state_dict = torch.load(f, map_location="cpu")
+            state_dict = state_dict['model_state_dict']
         sam.load_state_dict(state_dict)
     return sam

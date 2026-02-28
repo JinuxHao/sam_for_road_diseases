@@ -17,7 +17,7 @@ from PyQt6.QtCore import (
 # =============================================================================
 # 路径与参数设置
 SAM_PATH = "segment_anything_main"
-CHECKPOINTS_PATH = "D:\\Download\\CodeSpace\\SAM_Road_diseases\\models\\best_model.pth"
+CHECKPOINTS_PATH = "segment_anything_main\\runs\\sam_b1\\checkpoints\\best_model.pth"
 MODEL_TYPE = "vit_b"
 # =============================================================================
 
@@ -70,6 +70,7 @@ class ImageLabel(QLabel):
         self.end_point = QPoint()
         self.drawing = False
         self.prompt_box = None  # 当前提示框
+        self.enable_draw_once = False  # 控制只允许绘制一次
 
     def load_image(self, image_path):
 
@@ -86,6 +87,7 @@ class ImageLabel(QLabel):
     def clear_mask_and_box(self):
         self.seg_mask = None
         self.prompt_box = None
+        self.enable_draw_once = False
         self.update()
 
     def paintEvent(self, a0):
@@ -127,11 +129,12 @@ class ImageLabel(QLabel):
 
     # 鼠标事件处理用于绘制提示框
     def mousePressEvent(self, ev):
-        if ev.button() == Qt.MouseButton.LeftButton and not self.original_pixmap.isNull():
+        if self.enable_draw_once and ev.button() == Qt.MouseButton.LeftButton and not self.original_pixmap.isNull():
             self.drawing = True
             self.start_point = ev.pos()
             self.end_point = ev.pos()
             self.update()
+        # 其它情况不允许绘制
 
     def mouseMoveEvent(self, ev):
         if self.drawing:
@@ -162,10 +165,13 @@ class ImageLabel(QLabel):
                 self.prompt_box = [x1, y1, x2, y2]
             else:
                 self.prompt_box = None
+            self.enable_draw_once = False  # 只允许绘制一次，绘制后关闭
             self.update()
 
-    def clear_annotations(self):
-        self.clear_mask_and_box()
+    def enable_draw_box_once(self):
+        self.enable_draw_once = True
+        self.prompt_box = None
+        self.update()
 
 # 主窗口
 class RoadDiseaseDetector(QMainWindow):
@@ -173,32 +179,58 @@ class RoadDiseaseDetector(QMainWindow):
         super().__init__()
         self.setWindowTitle("道路病害分割识别系统")
         self.resize(1000, 600)
-        # 模型路径和类型请根据实际情况修改
         sam_checkpoint = CHECKPOINTS_PATH
         model_type = MODEL_TYPE
         self.detection_model = DiseaseDetectionModel(sam_checkpoint, model_type)
         self.image_label = ImageLabel()
-        # 按钮
+        # ===== 模型路径和图片路径显示 =====
+        self.model_path_label = QLabel(f"模型路径: {os.path.abspath(sam_checkpoint)}")
+        self.model_path_label.setStyleSheet("color: #555; font-size: 13px; padding: 4px 0;")
+        self.image_path_label = QLabel("当前图片路径: ")
+        self.image_path_label.setStyleSheet("color: #555; font-size: 13px; padding: 4px 0;")
+        # ===== 按钮区 =====
         self.btn_import = QPushButton("导入图片")
         self.btn_run_no_prompt = QPushButton("无提示分割")
         self.btn_draw_box = QPushButton("绘制提示框")
         self.btn_run_with_box = QPushButton("有提示分割")
         self.btn_export = QPushButton("导出分割结果")
-        # 初始禁用
+        # ===== 按钮美化 =====
+        btns = [self.btn_import, self.btn_run_no_prompt, self.btn_draw_box, self.btn_run_with_box, self.btn_export]
+        for btn in btns:
+            btn.setMinimumHeight(40)
         self.btn_run_no_prompt.setEnabled(False)
         self.btn_draw_box.setEnabled(False)
         self.btn_run_with_box.setEnabled(False)
         self.btn_export.setEnabled(False)
-        # 布局
-        btn_layout = QHBoxLayout()
+        # 左侧按钮布局
+        btn_layout = QVBoxLayout()
         btn_layout.addWidget(self.btn_import)
         btn_layout.addWidget(self.btn_run_no_prompt)
         btn_layout.addWidget(self.btn_draw_box)
         btn_layout.addWidget(self.btn_run_with_box)
         btn_layout.addWidget(self.btn_export)
-        main_layout = QVBoxLayout()
-        main_layout.addLayout(btn_layout)
-        main_layout.addWidget(self.image_label)
+        btn_layout.addStretch(1)
+        btn_widget = QWidget()
+        btn_widget.setLayout(btn_layout)
+        btn_widget.setMaximumWidth(200)
+        btn_widget.setStyleSheet('''
+            background-color: #f5f7fa;
+            border-right: 2px solid #e0e0e0;
+        ''')
+        # 右侧图像显示区
+        img_layout = QVBoxLayout()
+        img_layout.addWidget(self.model_path_label)
+        img_layout.addWidget(self.image_path_label)
+        img_layout.addWidget(self.image_label)
+        img_widget = QWidget()
+        img_widget.setLayout(img_layout)
+        img_widget.setStyleSheet('''
+            background-color: #ffffff;
+        ''')
+        # 主体水平布局
+        main_layout = QHBoxLayout()
+        main_layout.addWidget(btn_widget)
+        main_layout.addWidget(img_widget, stretch=1)
         central_widget = QWidget()
         central_widget.setLayout(main_layout)
         self.setCentralWidget(central_widget)
@@ -218,6 +250,8 @@ class RoadDiseaseDetector(QMainWindow):
             self.btn_export.setEnabled(False)
             self.btn_run_with_box.setEnabled(False)
             self.image_label.clear_mask_and_box()
+            # ===== 显示当前图片路径 =====
+            self.image_path_label.setText(f"当前图片路径: {os.path.abspath(file_path)}")
 
     def run_detection_no_prompt(self):
         if not self.image_label.image_path:
@@ -238,6 +272,7 @@ class RoadDiseaseDetector(QMainWindow):
         self.image_label.clear_mask_and_box()
         self.btn_run_with_box.setEnabled(True)
         self.btn_export.setEnabled(False)
+        self.image_label.enable_draw_box_once()
 
     def run_detection_with_box(self):
         if not self.image_label.image_path:

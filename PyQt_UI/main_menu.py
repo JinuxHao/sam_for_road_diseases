@@ -7,7 +7,7 @@ import numpy as np
 from PyQt6.QtWidgets import (
     QApplication, QMainWindow, QWidget, QVBoxLayout, QHBoxLayout,
     QPushButton, QLabel, QFileDialog, QMessageBox, QGroupBox,
-    QListWidget, QSplitter, QSizePolicy
+    QListWidget, QSplitter, QSizePolicy, QProgressDialog
 )
 from PyQt6.QtGui import (
     QPixmap, QImage, QPainter, QPen, QColor, QFont, QBrush)
@@ -194,8 +194,11 @@ class RoadDiseaseDetector(QMainWindow):
         self.btn_draw_box = QPushButton("绘制提示框")
         self.btn_run_with_box = QPushButton("有提示分割")
         self.btn_export = QPushButton("导出分割结果")
+        self.btn_select_model = QPushButton("选择模型")
+        self.btn_select_model.setMinimumHeight(40)
+        self.btn_select_model.clicked.connect(self.select_model)
         # ===== 按钮美化 =====
-        btns = [self.btn_import, self.btn_run_no_prompt, self.btn_draw_box, self.btn_run_with_box, self.btn_export]
+        btns = [self.btn_import, self.btn_run_no_prompt, self.btn_draw_box, self.btn_run_with_box, self.btn_export, self.btn_select_model]
         for btn in btns:
             btn.setMinimumHeight(40)
         self.btn_run_no_prompt.setEnabled(False)
@@ -204,6 +207,7 @@ class RoadDiseaseDetector(QMainWindow):
         self.btn_export.setEnabled(False)
         # 左侧按钮布局
         btn_layout = QVBoxLayout()
+        btn_layout.addWidget(self.btn_select_model)
         btn_layout.addWidget(self.btn_import)
         btn_layout.addWidget(self.btn_run_no_prompt)
         btn_layout.addWidget(self.btn_draw_box)
@@ -257,6 +261,12 @@ class RoadDiseaseDetector(QMainWindow):
         if not self.image_label.image_path:
             QMessageBox.warning(self, "提示", "请先导入图片！")
             return
+        progress = QProgressDialog("正在分割，请稍候...", "取消", 0, 0, self)
+        progress.setWindowTitle("分割中")
+        progress.setWindowModality(Qt.WindowModality.ApplicationModal)
+        progress.setMinimumDuration(0)
+        progress.show()
+        QApplication.processEvents()
         try:
             mask = self.detection_model.detect(self.image_label.image_path, box=None)
             self.image_label.set_mask(mask)
@@ -264,6 +274,8 @@ class RoadDiseaseDetector(QMainWindow):
             self.btn_run_with_box.setEnabled(False)
         except Exception as e:
             QMessageBox.critical(self, "分割失败", str(e))
+        finally:
+            progress.close()
 
     def enable_draw_box(self):
         if not self.image_label.image_path:
@@ -281,12 +293,20 @@ class RoadDiseaseDetector(QMainWindow):
         if self.image_label.prompt_box is None:
             QMessageBox.warning(self, "提示", "请先在图片上绘制提示框！")
             return
+        progress = QProgressDialog("正在分割，请稍候...", "取消", 0, 0, self)
+        progress.setWindowTitle("分割中")
+        progress.setWindowModality(Qt.WindowModality.ApplicationModal)
+        progress.setMinimumDuration(0)
+        progress.show()
+        QApplication.processEvents()
         try:
             mask = self.detection_model.detect(self.image_label.image_path, box=self.image_label.prompt_box)
             self.image_label.set_mask(mask)
             self.btn_export.setEnabled(True)
         except Exception as e:
             QMessageBox.critical(self, "分割失败", str(e))
+        finally:
+            progress.close()
 
     def export_results(self):
         if self.image_label.seg_mask is None:
@@ -298,6 +318,17 @@ class RoadDiseaseDetector(QMainWindow):
             mask_img = (mask * 255).astype(np.uint8)
             cv2.imwrite(save_path, mask_img)
             QMessageBox.information(self, "导出成功", f"分割结果已保存到：{save_path}")
+
+    def select_model(self):
+        file_path, _ = QFileDialog.getOpenFileName(self, "选择SAM模型权重", "", "PyTorch Model (*.pth)")
+        if file_path:
+            # 重新加载模型
+            try:
+                self.detection_model = DiseaseDetectionModel(file_path, MODEL_TYPE)
+                self.model_path_label.setText(f"模型路径: {os.path.abspath(file_path)}")
+                QMessageBox.information(self, "模型切换", f"已切换到新模型:\n{file_path}")
+            except Exception as e:
+                QMessageBox.critical(self, "模型加载失败", str(e))
 
 # 主函数
 if __name__ == "__main__":

@@ -10,12 +10,13 @@ import json
 import numpy as np
 from PIL import Image
 from pycocotools import mask as maskUtils
+import tqdm
 
 # 配置路径
 src_img_dir = "D:\\Download\\CodeSpace\\SAM_Road_diseases\\organized_data\\organized_images"
 src_mask_dir = "D:\\Download\\CodeSpace\\SAM_Road_diseases\\organized_data\\organized_masks"
 dst_root = "D:\\Download\\CodeSpace\\SAM_Road_diseases\\road_disease_dataset" # 目标根目录
-splits = {"train": 0.8, "val": 0.1, "test": 0.1}  # 可调整比例
+splits = {"train": 0.8, "val": 0.1, "test": 0.1}  # 训练验证测试比例
 
 # 创建目标目录
 for sub in ["images", "masks", "annotations"]:
@@ -27,13 +28,20 @@ os.makedirs(os.path.join(dst_root, "annotations"), exist_ok=True)
 # 收集所有样本
 all_names = []
 for f in os.listdir(src_img_dir):
+    # 将后缀改为png，与掩膜文件名一致
+    f = f.replace('.jpg', '.png').replace('.jpeg', '.png')
     if os.path.exists(os.path.join(src_mask_dir, f)):
-        all_names.append(f)
+        # 添加原始图像文件名（不带扩展名）到列表中
+        file_name = os.path.splitext(f)[0] # 去掉扩展名
+        all_names.append(file_name)
+
 random.shuffle(all_names) # 打乱顺序
 n_total = len(all_names) # 样本总数
 n_train = int(n_total * splits["train"])
 n_val = int(n_total * splits["val"])
-train_names = all_names[:n_train] # 训练集文件名列表
+
+# 训练集文件名列表
+train_names = all_names[:n_train] 
 val_names = all_names[n_train:n_train + n_val] 
 test_names = all_names[n_train + n_val:]
 
@@ -52,16 +60,23 @@ for split, names in split_map.items():
     images = []
     annotations = []
     ann_id = 1
-    for idx, img_name in enumerate(names):
+    for idx, img_name in tqdm.tqdm(enumerate(names), desc=f"处理{split}集"):
+        img_name = img_name + ".jpg" # 原始图像文件名
         img_path = os.path.join(src_img_dir, img_name)
         mask_path = os.path.join(src_mask_dir, img_name)
+        mask_path = mask_path.replace('.jpg', '.png').replace('.jpeg', '.png') # 掩膜文件名（统一为png格式）
         # 拷贝图片和掩码
         dst_img_path = os.path.join(dst_root, "images", split, img_name) 
         dst_mask_path = os.path.join(dst_root, "masks", split, img_name.replace('.jpg', '.png').replace('.jpeg', '.png')) # 统一掩码为png格式
-        shutil.copy(img_path, dst_img_path)
-        shutil.copy(mask_path, dst_mask_path)
+        # shutil.copy(img_path, dst_img_path)
+        # shutil.copy(mask_path, dst_mask_path)
 
         img = Image.open(img_path).convert("RGB") # 确保图像为RGB格式
+        # resize图像为1024x1024
+        img = img.resize((1024, 1024),Image.Resampling.BILINEAR)
+        # 保存到目标路径
+        img.save(dst_img_path)
+        
         width, height = img.size
         # 记录图像信息
         images.append({
@@ -72,6 +87,10 @@ for split, names in split_map.items():
         })
 
         mask = Image.open(mask_path).convert("L") # 读取掩膜为单通道
+        mask = mask.resize((1024, 1024),Image.Resampling.NEAREST) # resize掩膜，使用最近邻插值保持标签不变
+        # 保存到目标路径
+        mask.save(dst_mask_path)
+
         mask_np = np.array(mask)
         mask_bin = (mask_np == 255).astype(np.uint8)
         rle = maskUtils.encode(np.asfortranarray(mask_bin))

@@ -36,8 +36,8 @@ class SAMTrainer:
         self.setup_optimizer()
         
         # 设置损失函数
-        self.criterion = self.dice_loss
-        
+        self.criterion = self.BCE_dice_loss
+
         # 创建输出目录
         os.makedirs(self.config['train']['checkpoint_dir'], exist_ok=True)
         os.makedirs(self.config['train']['log_dir'], exist_ok=True)
@@ -106,7 +106,8 @@ class SAMTrainer:
                 gamma=0.1
             )
     
-    def dice_loss(self, pred, target, weight_fg=0.8, weight_bg=0.2, smooth=1.0):
+
+    def dice_loss(self, pred, target, weight_fg=0.8, weight_bg=0.2, smooth=1e-5):
         """
         加权Dice损失函数，适用于前景占比小的分割任务
         weight_fg: 前景权重
@@ -114,24 +115,48 @@ class SAMTrainer:
         """
         pred_flat = pred.view(-1)
         target_flat = target.view(-1)
-
-        # 前景和背景掩码
         fg_mask = target_flat == 1
         bg_mask = target_flat == 0
-
-        # 前景Dice
         intersection_fg = (pred_flat[fg_mask] * target_flat[fg_mask]).sum()
         union_fg = pred_flat[fg_mask].sum() + target_flat[fg_mask].sum()
         dice_fg = (2. * intersection_fg + smooth) / (union_fg + smooth)
-
-        # 背景Dice
         intersection_bg = (pred_flat[bg_mask] * target_flat[bg_mask]).sum()
         union_bg = pred_flat[bg_mask].sum() + target_flat[bg_mask].sum()
         dice_bg = (2. * intersection_bg + smooth) / (union_bg + smooth)
-
-        # 加权求和
         dice = weight_fg * dice_fg + weight_bg * dice_bg
-        return 1 - dice    
+        return 1 - dice  # 损失
+
+    def dice_score(self, pred, target, weight_fg=0.8, weight_bg=0.2, smooth=1e-5):
+        """
+        只计算Dice分数（不做1-），用于评估
+        """
+        pred_flat = pred.view(-1)
+        target_flat = target.view(-1)
+        fg_mask = target_flat == 1
+        bg_mask = target_flat == 0
+        intersection_fg = (pred_flat[fg_mask] * target_flat[fg_mask]).sum()
+        union_fg = pred_flat[fg_mask].sum() + target_flat[fg_mask].sum()
+        dice_fg = (2. * intersection_fg + smooth) / (union_fg + smooth)
+        intersection_bg = (pred_flat[bg_mask] * target_flat[bg_mask]).sum()
+        union_bg = pred_flat[bg_mask].sum() + target_flat[bg_mask].sum()
+        dice_bg = (2. * intersection_bg + smooth) / (union_bg + smooth)
+        dice = weight_fg * dice_fg + weight_bg * dice_bg
+        return dice
+
+    def BCE_loss(self, pred, target):
+        """
+        二分类交叉熵损失函数
+        """
+        return nn.BCEWithLogitsLoss()(pred, target)
+    
+    def BCE_dice_loss(self, pred, target):
+        """
+        二分类交叉熵损失函数 + Dice损失函数
+        """
+        bce_loss = self.BCE_loss(pred, target)
+        dice_loss = self.dice_loss(pred, target)
+        return 0.5*bce_loss + 0.5*dice_loss
+
 
     def train_epoch(self, train_loader):
         """训练一个epoch"""
@@ -197,7 +222,7 @@ class SAMTrainer:
             # 计算Dice系数
             with torch.no_grad():
                 pred_mask = (masks > 0).float()
-                dice = 1 - self.dice_loss(pred_mask, gt_mask)
+                dice = self.dice_score(pred_mask, gt_mask)
             
             total_loss += loss.item()
             total_dice += dice.item()
@@ -261,7 +286,7 @@ class SAMTrainer:
                 
                 loss = self.criterion(masks, gt_mask)
                 pred_mask = (masks > 0).float()
-                dice = 1 - self.dice_loss(pred_mask, gt_mask)
+                dice = self.dice_score(pred_mask, gt_mask)
                 
                 total_loss += loss.item()
                 total_dice += dice.item()
@@ -407,7 +432,7 @@ class SAMTrainer:
                 
                 loss = self.criterion(masks, gt_mask)
                 pred_mask = (masks > 0).float()
-                dice = 1 - self.dice_loss(pred_mask, gt_mask)
+                dice = self.dice_score(pred_mask, gt_mask)
                 
                 total_loss += loss.item()
                 total_dice += dice.item()

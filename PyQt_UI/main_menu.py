@@ -55,6 +55,7 @@ class DiseaseDetectionModel:
         mask = masks[np.argmax(scores)]
         return mask.astype(np.uint8)  # 0/1
 
+
 # 图像显示与标注控件
 class ImageLabel(QLabel):
     def __init__(self, parent=None):
@@ -134,7 +135,9 @@ class ImageLabel(QLabel):
             self.start_point = ev.pos()
             self.end_point = ev.pos()
             self.update()
-        # 其它情况不允许绘制
+        if self.enable_draw_once == False and ev.button() == Qt.MouseButton.LeftButton and not self.original_pixmap.isNull():
+            self.prompt_box = None
+            self.update()
 
     def mouseMoveEvent(self, ev):
         if self.drawing:

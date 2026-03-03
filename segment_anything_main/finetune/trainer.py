@@ -5,11 +5,11 @@ import torch.optim as optim
 from torch.utils.data import DataLoader
 from tqdm import tqdm
 import os
-import yaml
 from datetime import datetime
 from torch.utils.tensorboard.writer import SummaryWriter
 import numpy as np
 import json
+import torch.nn.functional as F
 
 
 class SAMTrainer:
@@ -26,7 +26,6 @@ class SAMTrainer:
         self.model.to(self.device) 
         
         # 加载配置
-        # with open(config_path, 'r',encoding='utf-8') as f:
         self.config = config_path
 
         # 冻结部分参数
@@ -107,39 +106,24 @@ class SAMTrainer:
             )
     
 
-    def dice_loss(self, pred, target, weight_fg=0.8, weight_bg=0.2, smooth=1e-5):
+    def dice_score(self, pred, target, weight_fg=0.8, weight_bg=0.2, smooth=1e-4):
         """
-        加权Dice损失函数，适用于前景占比小的分割任务
-        weight_fg: 前景权重
-        weight_bg: 背景权重
+        计算Dice分数，用于评估
         """
         pred_flat = pred.view(-1)
-        target_flat = target.view(-1)
-        fg_mask = target_flat == 1
-        bg_mask = target_flat == 0
-        intersection_fg = (pred_flat[fg_mask] * target_flat[fg_mask]).sum()
-        union_fg = pred_flat[fg_mask].sum() + target_flat[fg_mask].sum()
-        dice_fg = (2. * intersection_fg + smooth) / (union_fg + smooth)
-        intersection_bg = (pred_flat[bg_mask] * target_flat[bg_mask]).sum()
-        union_bg = pred_flat[bg_mask].sum() + target_flat[bg_mask].sum()
-        dice_bg = (2. * intersection_bg + smooth) / (union_bg + smooth)
-        dice = weight_fg * dice_fg + weight_bg * dice_bg
-        return 1 - dice  # 损失
+        target_flat = target.view(-1) #将二值掩码展平为一维
 
-    def dice_score(self, pred, target, weight_fg=0.8, weight_bg=0.2, smooth=1e-5):
-        """
-        只计算Dice分数（不做1-），用于评估
-        """
-        pred_flat = pred.view(-1)
-        target_flat = target.view(-1)
         fg_mask = target_flat == 1
-        bg_mask = target_flat == 0
-        intersection_fg = (pred_flat[fg_mask] * target_flat[fg_mask]).sum()
-        union_fg = pred_flat[fg_mask].sum() + target_flat[fg_mask].sum()
-        dice_fg = (2. * intersection_fg + smooth) / (union_fg + smooth)
+        bg_mask = target_flat == 0 #前景为1，背景为0
+
+        intersection_fg = (pred_flat[fg_mask] * target_flat[fg_mask]).sum() #前景交集
+        union_fg = pred_flat[fg_mask].sum() + target_flat[fg_mask].sum() #前景并集
+        dice_fg = (2. * intersection_fg + smooth) / (union_fg + smooth) #前景Dice分数
+
         intersection_bg = (pred_flat[bg_mask] * target_flat[bg_mask]).sum()
         union_bg = pred_flat[bg_mask].sum() + target_flat[bg_mask].sum()
-        dice_bg = (2. * intersection_bg + smooth) / (union_bg + smooth)
+        dice_bg = (2. * intersection_bg + smooth) / (union_bg + smooth) #背景Dice分数
+
         dice = weight_fg * dice_fg + weight_bg * dice_bg
         return dice
 
@@ -147,15 +131,16 @@ class SAMTrainer:
         """
         二分类交叉熵损失函数
         """
-        return nn.BCEWithLogitsLoss()(pred, target)
+        bce_loss = F.binary_cross_entropy_with_logits(pred, target)
+        return bce_loss
     
     def BCE_dice_loss(self, pred, target):
         """
         二分类交叉熵损失函数 + Dice损失函数
         """
         bce_loss = self.BCE_loss(pred, target)
-        dice_loss = self.dice_loss(pred, target)
-        return 0.5*bce_loss + 0.5*dice_loss
+        dice_loss = 1 - self.dice_score(pred, target)
+        return 0.6*bce_loss + 0.4*dice_loss
 
 
     def train_epoch(self, train_loader):

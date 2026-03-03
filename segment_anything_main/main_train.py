@@ -1,17 +1,14 @@
 """主训练脚本"""
-import torch
 from torch.utils.data import DataLoader
 import yaml
 import os
 import sys
 from segment_anything import sam_model_registry
-import argparse
-import json
 
-sys.path.append(os.path.dirname(os.path.abspath(__file__)))
+sys.path.append(os.path.dirname(os.path.abspath(__file__))) # 添加当前目录到系统路径
 
-from finetune.dataset import SAMDataset
-from finetune.trainer import SAMTrainer
+from finetune.dataset import SAMDataset  # 导入数据集
+from finetune.trainer import SAMTrainer  # 导入训练器
 
 CONFIG_PATH = 'segment_anything_main/finetune/config/train_config.yaml'
 
@@ -132,7 +129,7 @@ if __name__ == "__main__":
 
 
     # 仅评估模式
-    if eval_only:
+    elif eval_only:
         if val_loader: 
             print("\nEvaluating on validation set...")
             val_loss, val_dice = trainer.validate(val_loader)
@@ -141,7 +138,7 @@ if __name__ == "__main__":
             print("No validation set provided")
 
     # 仅测试模式
-    if test_only:
+    elif test_only:
         if test_loader:
             print("\nTesting on test set...")
             test_loss, test_dice = trainer.test(test_loader)

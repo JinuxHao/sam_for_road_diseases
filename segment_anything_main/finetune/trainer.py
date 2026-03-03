@@ -35,7 +35,7 @@ class SAMTrainer:
         self.setup_optimizer()
         
         # 设置损失函数
-        self.criterion = self.BCE_dice_loss
+        self.criterion = self.total_loss
 
         # 创建输出目录
         os.makedirs(self.config['train']['checkpoint_dir'], exist_ok=True)
@@ -85,7 +85,7 @@ class SAMTrainer:
         trainable_params = [p for p in self.model.parameters() if p.requires_grad]
         
         optimizer_config = self.config['optimizer']
-        
+
         lr = float(optimizer_config.get('learning_rate', 1e-4))
         betas = tuple(optimizer_config.get('betas', [0.9, 0.999]))
         weight_decay = float(optimizer_config.get('weight_decay', 1e-4))
@@ -127,6 +127,8 @@ class SAMTrainer:
         """
         计算Dice分数，用于评估
         """
+        pred = torch.sigmoid(pred) # 将预测值转换为概率
+
         pred_flat = pred.view(-1)
         target_flat = target.view(-1) #将二值掩码展平为一维
 
@@ -144,21 +146,73 @@ class SAMTrainer:
         dice = weight_fg * dice_fg + weight_bg * dice_bg
         return dice
 
+    def dice_loss(self, pred, target, smooth=1e-4):
+        """
+        标准Dice损失（适用于二值分割，输入为logits）
+        """
+        pred = torch.sigmoid(pred)
+
+        pred_flat = pred.view(-1)
+        target_flat = target.view(-1)
+
+        intersection = (pred_flat * target_flat).sum()
+        union = pred_flat.sum() + target_flat.sum()
+        dice = (2. * intersection + smooth) / (union + smooth)
+        return 1 - dice
+
     def BCE_loss(self, pred, target):
         """
-        二分类交叉熵损失函数
+        二分类交叉熵损失（输入为logits）
         """
-        bce_loss = F.binary_cross_entropy_with_logits(pred, target)
-        return bce_loss
-    
-    def BCE_dice_loss(self, pred, target):
-        """
-        二分类交叉熵损失函数 + Dice损失函数
-        """
-        bce_loss = self.BCE_loss(pred, target)
-        dice_loss = 1 - self.dice_score(pred, target)
-        return 0.6*bce_loss + 0.4*dice_loss
+        return F.binary_cross_entropy_with_logits(pred, target)
 
+
+    def focal_loss(self, pred, target, alpha=0.25, gamma=2.0, reduction='mean'):
+        """
+        Focal Loss（适用于极度不平衡分割，输入为logits）
+        alpha: 正样本权重
+        gamma: 难易样本调节因子
+        """
+        pred_prob = torch.sigmoid(pred)
+        pt = pred_prob * target + (1 - pred_prob) * (1 - target)
+        focal_weight = alpha * target + (1 - alpha) * (1 - target)
+        loss = -focal_weight * (1 - pt) ** gamma * torch.log(pt + 1e-8)
+        if reduction == 'mean':
+            return loss.mean()
+        elif reduction == 'sum':
+            return loss.sum()
+        else:
+            return loss
+    
+    def iou_loss(self, pred, target, smooth=1e-4):
+        """
+        IoU损失（Jaccard Loss），适用于二值分割，输入为logits
+        """
+        pred = torch.sigmoid(pred)
+        pred_flat = pred.view(-1)
+        target_flat = target.view(-1)
+        intersection = (pred_flat * target_flat).sum()
+        union = pred_flat.sum() + target_flat.sum() - intersection
+        iou = (intersection + smooth) / (union + smooth)
+        return 1 - iou
+    
+    def total_loss(self, pred, target):
+        dice_weight = 0.25
+        bce_weight = 0.25
+        focal_weight = 0.25
+        iou_weight = 0.25
+
+        dice_loss = self.dice_loss(pred, target)
+        bce_loss = self.BCE_loss(pred, target)
+        focal_loss = self.focal_loss(pred, target)
+        iou_loss = self.iou_loss(pred, target)
+
+        total_loss = (dice_weight * dice_loss +
+                      bce_weight * bce_loss +
+                      focal_weight * focal_loss +
+                      iou_weight * iou_loss)
+        
+        return total_loss
 
     def train_epoch(self, train_loader):
         """训练一个epoch"""

@@ -46,30 +46,38 @@ class SAMTrainer:
                               datetime.now().strftime('%Y%m%d_%H%M%S'))
         self.writer = SummaryWriter(log_dir)
         
-        self.current_epoch = 0
+        self.current_epoch = 0 
         self.best_loss = float('inf')
 
         # 评估间隔
         self.eval_interval = self.config['train'].get('eval_interval', 1)
     
+
     def freeze_parameters(self):
         """根据配置冻结参数"""
         freeze_config = self.config['model']['freeze']
 
-        # 只冻结 image_encoder
+        # 冻结骨干网络
+        for name, param in self.model.image_encoder.named_parameters():
+            param.requires_grad = False
+
+
+        # 根据配置适当解冻
         if freeze_config.get('image_encoder', True):
             for param in self.model.image_encoder.parameters():
-                param.requires_grad = False
-            print("Frozen image encoder")
+                param.requires_grad = True
+            print("Training image encoder")
 
-        # prompt_encoder 和 mask_decoder 都要训练
-        for param in self.model.prompt_encoder.parameters():
-            param.requires_grad = True
-        print("Training prompt encoder")
+        if freeze_config.get('prompt_encoder', True):
+            for param in self.model.prompt_encoder.parameters():
+                param.requires_grad = True
+            print("Training prompt encoder")
 
-        for param in self.model.mask_decoder.parameters():
-            param.requires_grad = True
-        print("Training mask decoder")
+        if freeze_config.get('mask_decoder', True):
+            for param in self.model.mask_decoder.parameters():
+                param.requires_grad = True
+            print("Training mask decoder")
+    
     
     def setup_optimizer(self):
         """设置优化器和学习率调度器"""
@@ -77,17 +85,24 @@ class SAMTrainer:
         trainable_params = [p for p in self.model.parameters() if p.requires_grad]
         
         optimizer_config = self.config['optimizer']
-        if optimizer_config['type'] == 'AdamW':
+        
+        lr = float(optimizer_config.get('learning_rate', 1e-4))
+        betas = tuple(optimizer_config.get('betas', [0.9, 0.999]))
+        weight_decay = float(optimizer_config.get('weight_decay', 1e-4))
+
+        if optimizer_config['type'] == 'AdamW': #使用AdamW优化器
             self.optimizer = optim.AdamW(
                 params=trainable_params,
-                lr=float(self.config['train']['learning_rate']),
-                betas=tuple(optimizer_config['betas']),
-                weight_decay=float(self.config['train']['weight_decay'])
+                lr=lr,
+                betas=betas,
+                weight_decay=weight_decay
             )
         else:
             self.optimizer = optim.Adam(
-                trainable_params,
-                lr=self.config['train']['learning_rate']
+                params=trainable_params,
+                lr=lr,
+                betas=betas,
+                weight_decay=weight_decay
             )
         
         # 学习率调度器
@@ -96,13 +111,15 @@ class SAMTrainer:
             self.scheduler = optim.lr_scheduler.CosineAnnealingLR(
                 self.optimizer,
                 T_max=self.config['train']['epochs'],
-                eta_min=1e-6
+                eta_min=scheduler_config.get('min_lr', 1e-6)
             )
         else:
+            step_size = scheduler_config.get('step_size', 10)
+            gamma = scheduler_config.get('gamma', 0.1)
             self.scheduler = optim.lr_scheduler.StepLR(
                 self.optimizer,
-                step_size=10,
-                gamma=0.1
+                step_size=step_size,
+                gamma=gamma
             )
     
 
@@ -145,11 +162,13 @@ class SAMTrainer:
 
     def train_epoch(self, train_loader):
         """训练一个epoch"""
-        self.model.train()
+        self.model.train() # 切换到训练模式
+        
+        # 记录总损失和总Dice分数，用于计算平均值
         total_loss = 0
         total_dice = 0
         
-        pbar = tqdm(train_loader, desc=f"Epoch {self.current_epoch}")
+        pbar = tqdm(train_loader, desc=f"Epoch {self.current_epoch}") # 进度条
         for batch_idx, batch in enumerate(pbar):
             # 移动到设备
             image = batch['image'].to(self.device)

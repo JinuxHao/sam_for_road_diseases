@@ -20,10 +20,10 @@ model:
   
 # 训练配置
 train:
-  epochs: 100
+  epochs: 50
   learning_rate: 1e-5
-  weight_decay: 1e-4
-  warmup_steps: 0
+  weight_decay: 1e-4 # 权重衰减
+  warmup_steps: 5 
   save_interval: 5 # 每5个epoch保存一次模型
   log_interval: 10  # 每10个batch记录一次日志
   eval_interval: 1  # 每1个epoch评估一次
@@ -33,6 +33,8 @@ train:
 # 优化器
 optimizer:
   type: "AdamW"
+  weight_decay: 1e-4
+  learning_rate: 1e-5
   betas: [0.9, 0.999]
   
 # 学习率调度器

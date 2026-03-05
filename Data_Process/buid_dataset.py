@@ -33,25 +33,19 @@ def build_coco_annotation(image_id, category_id, mask_array):
     pos_point = np.argwhere(mask_array == 255)
     neg_point = np.argwhere(mask_array == 0)
 
+    annotation = None
+
     # 随机选择一个正样本点和一个负样本点
-    if len(pos_point) > 0:
+    if len(pos_point) > 0: # 如果存在正样本点
         pos_point = pos_point[np.random.choice(len(pos_point))]
         point_coords.append([int(pos_point[1]), int(pos_point[0])])  # 注意坐标顺序为 (x, y)
         point_labels.append(1)  # 正样本点标签为1
-    if len(neg_point) > 0:
+    
         neg_point = neg_point[np.random.choice(len(neg_point))]
         point_coords.append([int(neg_point[1]), int(neg_point[0])])
         point_labels.append(0)  # 负样本点标签为0
 
-    # 打开图片检查一下正、负样本点是否位置正确
-    # mask = Image.fromarray(mask_array)
-    # # 在图片上标记正、负样本点
-    # import matplotlib.pyplot as plt
-    # plt.imshow(mask, cmap='gray')
-    # for coord, label in zip(point_coords, point_labels):
-    #     plt.scatter(coord[0], coord[1], c='r' if label == 1 else 'b', s=10)
-
-    annotation = {
+        annotation = {
         "id": image_id,
         "image_id": image_id,
         "category_id": category_id,
@@ -61,7 +55,19 @@ def build_coco_annotation(image_id, category_id, mask_array):
         "iscrowd": 0,
         "point_coords": point_coords,
         "point_labels": point_labels  # 正样本点标签为1，负样本点标签为0
-    }
+        }
+    else: 
+        print(f"图像ID {image_id} 没有正样本点，跳过该图像的annotation构建")
+
+
+    # 打开图片检查一下正、负样本点是否位置正确
+    # mask = Image.fromarray(mask_array)
+    # # 在图片上标记正、负样本点
+    # import matplotlib.pyplot as plt
+    # plt.imshow(mask, cmap='gray')
+    # for coord, label in zip(point_coords, point_labels):
+    #     plt.scatter(coord[0], coord[1], c='r' if label == 1 else 'b', s=10)
+
     return annotation
 
 
@@ -148,11 +154,13 @@ if __name__ == "__main__":
             mask_path = image_path.replace("images", "masks").replace('.jpg', '.png')
             mask_array = np.array(Image.open(mask_path))
             annotation_info = build_coco_annotation(image_id, category_id, mask_array)
-            coco_annotation["annotations"].append(annotation_info)
+            
             
             # 将图像和掩膜复制到对应的子目录
-            shutil.copy(image_path, tmp_img_path)
-            shutil.copy(mask_path, tmp_mask_path)
+            if annotation_info is not None:
+                coco_annotation["annotations"].append(annotation_info)
+                shutil.copy(image_path, tmp_img_path)
+                shutil.copy(mask_path, tmp_mask_path)
 
         # 保存COCO格式的annotation文件
         output_path = os.path.join(output_annotation_path, "{}.json".format(type_name))

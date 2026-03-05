@@ -10,13 +10,6 @@ from PIL import Image
 
 # 整理图像文件
 def organize_image_files(input_path, output_dir):
-    input_directories = [
-    "D:\\Download\\CodeSpace\\SAM_Road_diseases\\source\\AEL",
-    "D:\\Download\\CodeSpace\\SAM_Road_diseases\\source\\CFD",
-    "D:\\Download\\CodeSpace\\SAM_Road_diseases\\source\\CT200",
-    "D:\\Download\\CodeSpace\\SAM_Road_diseases\\source\\GAPS384",
-    ]
-
     if not os.path.exists(output_dir):
         os.makedirs(output_dir) # 创建输出目录
 
@@ -64,14 +57,6 @@ def organize_image_files(input_path, output_dir):
 
 # 整理掩膜文件
 def organize_mask_files(input_path, output_dir):
-    input_directories = [
-    "D:\\Download\\CodeSpace\\SAM_Road_diseases\\source\\AEL",
-    "D:\\Download\\CodeSpace\\SAM_Road_diseases\\source\\CFD",
-    "D:\\Download\\CodeSpace\\SAM_Road_diseases\\source\\CT200",
-    "D:\\Download\\CodeSpace\\SAM_Road_diseases\\source\\GAPS384",
-    ]
-
-
     if not os.path.exists(output_dir):
         os.makedirs(output_dir) # 创建输出目录
 
@@ -232,5 +217,6 @@ if __name__ == "__main__":
     output_directory_mask = "D:\\Download\\CodeSpace\\SAM_Road_diseases\\organized_data\\organized_masks"
 
     input_path = "D:\\Download\\CodeSpace\\SAM_Road_diseases\\source"
-    # organize_image_files(input_path, output_directory_img)
+    
+    organize_image_files(input_path, output_directory_img)
     organize_mask_files(input_path, output_directory_mask)

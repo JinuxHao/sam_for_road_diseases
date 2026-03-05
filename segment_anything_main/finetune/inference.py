@@ -2,10 +2,9 @@
 import torch
 import cv2
 import numpy as np
-from ..segment_anything_main.segment_anything import sam_model_registry, SamPredictor
+from segment_anything_main.segment_anything import sam_model_registry, SamPredictor
 import matplotlib.pyplot as plt
-from matplotlib.pyplot import Rectangle
-
+from matplotlib.patches import Rectangle
 
 class SAMInference:
     def __init__(self, checkpoint_path, model_type='vit_b'):

@@ -48,6 +48,7 @@ class SAMTrainer:
         
         self.current_epoch = 0 
         self.best_loss = float('inf')
+        self.best_dice = 0.0
 
         # 评估间隔
         self.eval_interval = self.config['train'].get('eval_interval', 1)
@@ -442,8 +443,9 @@ class SAMTrainer:
             
             # 保存最佳模型（仅在验证时）
             if val_loader and (epoch + 1) % self.eval_interval == 0:
-                if val_loss < self.best_loss:
+                if val_loss < self.best_loss and val_dice > self.best_dice:
                     self.best_loss = val_loss
+                    self.best_dice = val_dice
                     self.save_checkpoint(epoch + 1, val_loss, is_best=True)
         
         self.writer.close()

@@ -128,23 +128,14 @@ class SAMTrainer:
         """
         计算Dice分数，用于评估
         """
-        pred = torch.sigmoid(pred) # 将预测值转换为概率
+        pred = torch.sigmoid(pred)
 
         pred_flat = pred.view(-1)
-        target_flat = target.view(-1) #将二值掩码展平为一维
+        target_flat = target.view(-1)
 
-        fg_mask = target_flat == 1
-        bg_mask = target_flat == 0 #前景为1，背景为0
-
-        intersection_fg = (pred_flat[fg_mask] * target_flat[fg_mask]).sum() #前景交集
-        union_fg = pred_flat[fg_mask].sum() + target_flat[fg_mask].sum() #前景并集
-        dice_fg = (2. * intersection_fg + smooth) / (union_fg + smooth) #前景Dice分数
-
-        intersection_bg = (pred_flat[bg_mask] * target_flat[bg_mask]).sum()
-        union_bg = pred_flat[bg_mask].sum() + target_flat[bg_mask].sum()
-        dice_bg = (2. * intersection_bg + smooth) / (union_bg + smooth) #背景Dice分数
-
-        dice = weight_fg * dice_fg + weight_bg * dice_bg
+        intersection = (pred_flat * target_flat).sum()
+        union = pred_flat.sum() + target_flat.sum()
+        dice = (2. * intersection + smooth) / (union + smooth)
         return dice
 
     def dice_loss(self, pred, target, smooth=1e-4):
@@ -168,7 +159,7 @@ class SAMTrainer:
         return F.binary_cross_entropy_with_logits(pred, target)
 
 
-    def focal_loss(self, pred, target, alpha=0.25, gamma=2.0, reduction='mean'):
+    def focal_loss(self, pred, target, alpha=0.8, gamma=2.0, reduction='mean'):
         """
         Focal Loss（适用于极度不平衡分割，输入为logits）
         alpha: 正样本权重
@@ -185,7 +176,7 @@ class SAMTrainer:
         else:
             return loss
     
-    def iou_loss(self, pred, target, smooth=1e-4):
+    def iou_loss(self, pred, target, smooth=1):
         """
         IoU损失（Jaccard Loss），适用于二值分割，输入为logits
         """

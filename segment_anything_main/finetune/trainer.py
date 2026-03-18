@@ -1,4 +1,4 @@
-"""训练器类，用于微调SAM模型"""
+"""训练器类，用于微调SAM 模型（支持 AoP-SAM 的 Prompt Predictor）"""
 import torch
 import torch.nn as nn
 import torch.optim as optim
@@ -11,14 +11,13 @@ import numpy as np
 import json
 import torch.nn.functional as F
 
-
 class SAMTrainer:
     def __init__(self, model, config_path):
         """
         初始化训练器
         
         Args:
-            model: SAM模型
+            model: SAM 模型
             config_path: 配置文件路径
         """
         self.model = model
@@ -27,6 +26,13 @@ class SAMTrainer:
         
         # 加载配置
         self.config = config_path
+
+        # 初始化 Prompt Predictor（如果使用 AoP-SAM 模式）
+        self.use_aop_sam = self.config.get('use_aop_sam', False)
+        self.prompt_predictor = None
+        
+        if self.use_aop_sam:
+            self._initialize_prompt_predictor()
 
         # 冻结部分参数
         self.freeze_parameters()
@@ -41,7 +47,7 @@ class SAMTrainer:
         os.makedirs(self.config['train']['checkpoint_dir'], exist_ok=True)
         os.makedirs(self.config['train']['log_dir'], exist_ok=True)
         
-        # 设置TensorBoard
+        # 设置 TensorBoard
         log_dir = os.path.join(self.config['train']['log_dir'], 
                               datetime.now().strftime('%Y%m%d_%H%M%S'))
         self.writer = SummaryWriter(log_dir)
@@ -52,29 +58,29 @@ class SAMTrainer:
 
         # 评估间隔
         self.eval_interval = self.config['train'].get('eval_interval', 1)
-    
+        
 
     def freeze_parameters(self):
         """根据配置冻结参数"""
         freeze_config = self.config['model']['freeze']
 
-        # 冻结骨干网络
+        # 先冻结所有骨干网络
         for name, param in self.model.image_encoder.named_parameters():
             param.requires_grad = False
 
 
         # 根据配置适当解冻
-        if freeze_config.get('image_encoder', True):
+        if freeze_config['image_encoder'] == False:
             for param in self.model.image_encoder.parameters():
                 param.requires_grad = True
             print("Training image encoder")
 
-        if freeze_config.get('prompt_encoder', True):
+        if freeze_config['prompt_encoder'] == False:
             for param in self.model.prompt_encoder.parameters():
                 param.requires_grad = True
             print("Training prompt encoder")
 
-        if freeze_config.get('mask_decoder', True):
+        if freeze_config['mask_decoder'] == False:
             for param in self.model.mask_decoder.parameters():
                 param.requires_grad = True
             print("Training mask decoder")
@@ -91,7 +97,7 @@ class SAMTrainer:
         betas = tuple(optimizer_config.get('betas', [0.9, 0.999]))
         weight_decay = float(optimizer_config.get('weight_decay', 1e-4))
 
-        if optimizer_config['type'] == 'AdamW': #使用AdamW优化器
+        if optimizer_config['type'] == 'AdamW': #使用 AdamW 优化器
             self.optimizer = optim.AdamW(
                 params=trainable_params,
                 lr=lr,
@@ -189,6 +195,7 @@ class SAMTrainer:
         return 1 - iou
     
     def total_loss(self, pred, target):
+        # 定义各个损失的权重
         dice_weight = 0.25
         bce_weight = 0.25
         focal_weight = 0.25
@@ -207,14 +214,14 @@ class SAMTrainer:
         return total_loss
 
     def train_epoch(self, train_loader):
-        """训练一个epoch"""
+        """训练一个 epoch"""
         self.model.train() # 切换到训练模式
         
-        # 记录总损失和总Dice分数，用于计算平均值
+        # 记录总损失和总 Dice 分数，用于计算平均值
         total_loss = 0
         total_dice = 0
         
-        pbar = tqdm(train_loader, desc=f"Epoch {self.current_epoch}") # 进度条
+        pbar = tqdm(train_loader, desc=f"Epoch {self.current_epoch+1}") # 进度条
         for batch_idx, batch in enumerate(pbar):
             # 移动到设备
             image = batch['image'].to(self.device)
@@ -224,11 +231,6 @@ class SAMTrainer:
             point_coords = batch['point_coords'].to(self.device)
             point_labels = batch['point_labels'].to(self.device)
             bbox = batch['bbox'].to(self.device)
-
-            # 查看输入数据的形状
-            # print("图片尺寸：", image.shape)# 应是[batch_size, 3, 1024, 1024]
-            # print("掩码尺寸：", gt_mask.shape)# 应是[batch_size, 1, 1024, 1024]（二值掩码）
-            # print("掩码均值:", gt_mask.mean())   # 若均值≈0，说明病害区域占比极低
 
             # 前向传播
             image_embeddings = self.model.image_encoder(image)
@@ -240,12 +242,7 @@ class SAMTrainer:
                 masks=None
             )
 
-            # print("image_embeddings:", image_embeddings.shape)
-            # print("sparse_embeddings:", sparse_embeddings.shape)
-            # print("dense_embeddings:", dense_embeddings.shape)
-            
-
-            # 预测mask
+            # 预测 mask
             low_res_masks, iou_predictions = self.model.mask_decoder(
                 image_embeddings=image_embeddings,
                 image_pe=self.model.prompt_encoder.get_dense_pe(),
@@ -265,17 +262,17 @@ class SAMTrainer:
             loss = self.criterion(masks, gt_mask)
             
             # 反向传播
-            self.optimizer.zero_grad()
+            self.optimizer.zero_grad() # 清空梯度
             loss.backward()
             self.optimizer.step()
             
-            # 计算Dice系数
+            # 计算 Dice 系数
             with torch.no_grad():
                 pred_mask = (masks > 0).float()
                 dice = self.dice_score(pred_mask, gt_mask)
             
-            total_loss += loss.item()
-            total_dice += dice.item()
+            total_loss += loss.item() # 累加损失
+            total_dice += dice.item() # 累加 Dice
             
             # 更新进度条
             pbar.set_postfix({
@@ -284,7 +281,7 @@ class SAMTrainer:
                 'lr': self.optimizer.param_groups[0]['lr']
             })
             
-            # 记录到TensorBoard
+            # 记录到 TensorBoard
             if batch_idx % self.config['train']['log_interval'] == 0:
                 step = self.current_epoch * len(train_loader) + batch_idx
                 self.writer.add_scalar('train/loss', loss.item(), step)
@@ -295,6 +292,7 @@ class SAMTrainer:
         avg_dice = total_dice / len(train_loader)
         
         return avg_loss, avg_dice
+            
     
     def validate(self, val_loader):
         """验证"""
@@ -351,21 +349,14 @@ class SAMTrainer:
         
         return avg_loss, avg_dice
     
+
     def save_checkpoint(self, epoch, loss, is_best=False):
         """保存检查点"""
-        # checkpoint = {
-        #     'epoch': epoch,
-        #     'model_state_dict': self.model.state_dict(),
-        #     'optimizer_state_dict': self.optimizer.state_dict(),
-        #     'scheduler_state_dict': self.scheduler.state_dict() if self.scheduler else None,
-        #     'loss': loss,
-        #     'config': self.config
-        # }
-        
         checkpoint_path = os.path.join(
             self.config['train']['checkpoint_dir'],
             f'checkpoint_epoch_{epoch}.pth'
         )
+        
         torch.save(self.model.state_dict(), checkpoint_path)
         
         if is_best:
@@ -377,19 +368,22 @@ class SAMTrainer:
             print(f"Saved best model with loss: {loss:.4f}")
     
     def load_checkpoint(self, checkpoint_path):
-        """加载检查点"""
-        checkpoint = torch.load(checkpoint_path, map_location=self.device)
-        self.model.load_state_dict(checkpoint['model_state_dict'])
-        self.optimizer.load_state_dict(checkpoint['optimizer_state_dict'])
+        """加载检查点
         
+        Args:
+            checkpoint_path: 检查点路径
+        """
+        checkpoint = torch.load(checkpoint_path, map_location=self.device)
+        
+        self.optimizer.load_state_dict(checkpoint['optimizer_state_dict'])
+                
         if checkpoint['scheduler_state_dict'] and self.scheduler:
             self.scheduler.load_state_dict(checkpoint['scheduler_state_dict'])
-        
+                
         self.current_epoch = checkpoint['epoch']
         self.best_loss = checkpoint['loss']
-        
-        print(f"Loaded checkpoint from epoch {checkpoint['epoch']}")
-    
+
+                
 
     def train(self, train_loader, val_loader=None):
         """主训练循环"""
@@ -434,7 +428,7 @@ class SAMTrainer:
             
             # 保存最佳模型（仅在验证时）
             if val_loader and (epoch + 1) % self.eval_interval == 0:
-                if val_loss < self.best_loss and val_dice > self.best_dice:
+                if val_loss < self.best_loss and val_dice >= self.best_dice:
                     self.best_loss = val_loss
                     self.best_dice = val_dice
                     self.save_checkpoint(epoch + 1, val_loss, is_best=True)

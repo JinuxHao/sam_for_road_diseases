@@ -30,20 +30,23 @@ def build_coco_annotation(image_id, category_id, mask_array):
     # 计算关键点
     point_coords = []
     point_labels = []
-    pos_point = np.argwhere(mask_array == 255)
-    neg_point = np.argwhere(mask_array == 0)
+    pos_points = np.argwhere(mask_array == 255)
+    neg_points = np.argwhere(mask_array == 0)
 
     annotation = None
 
-    # 随机选择一个正样本点和一个负样本点
-    if len(pos_point) > 0: # 如果存在正样本点
-        pos_point = pos_point[np.random.choice(len(pos_point))]
-        point_coords.append([int(pos_point[1]), int(pos_point[0])])  # 注意坐标顺序为 (x, y)
-        point_labels.append(1)  # 正样本点标签为1
+    # 随机选择几个正样本点和几个负样本点
+    if len(pos_points) > 0: # 如果存在正样本点
+        pos_num = len(pos_points)
+
+        for n in range(0,min(pos_num,5)):
+            pos_point = pos_points[np.random.choice(len(pos_points))]
+            point_coords.append([int(pos_point[1]), int(pos_point[0])])  # 注意坐标顺序为 (x, y)
+            point_labels.append(1)  # 正样本点标签为1
     
-        neg_point = neg_point[np.random.choice(len(neg_point))]
-        point_coords.append([int(neg_point[1]), int(neg_point[0])])
-        point_labels.append(0)  # 负样本点标签为0
+            neg_point = neg_points[np.random.choice(len(neg_points))]
+            point_coords.append([int(neg_point[1]), int(neg_point[0])])
+            point_labels.append(0)  # 负样本点标签为0
 
         annotation = {
         "id": image_id,

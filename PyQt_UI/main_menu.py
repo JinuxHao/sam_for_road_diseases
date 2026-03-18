@@ -17,7 +17,7 @@ from PyQt6.QtCore import (
 # =============================================================================
 # 路径与参数设置
 SAM_PATH = "segment_anything_main"
-CHECKPOINTS_PATH = "segment_anything_main\\runs\\sam_b1\\checkpoints\\best_model.pth"
+CHECKPOINTS_PATH = "segment_anything_main\\runs\\sam_b1\\checkpoints\\best_model1.pth"
 MODEL_TYPE = "vit_b"
 # =============================================================================
 
@@ -35,7 +35,7 @@ class DiseaseDetectionModel:
         
         self.model_type = model_type
         self.device = torch.device('cuda' if torch.cuda.is_available() else 'cpu')
-        # 加载权重并映射到CPU
+        # 加载权重并映射
         self.sam = sam_model_registry[model_type](checkpoint=sam_checkpoint) 
         self.sam.to(self.device)
         self.predictor = SamPredictor(self.sam)

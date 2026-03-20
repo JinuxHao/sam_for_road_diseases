@@ -6,18 +6,22 @@
 
 ## 🚀 核心功能
 
-***全流程微调**：支持对 SAM 的 `Mask Decoder` 和 `Prompt Encoder` 进行微调（可选择性冻结 `Image Encoder` 以节省显存）。
-***多损失函数融合**：集成了 **Dice Loss**、**BCE Loss**、**Focal Loss** 和 **IoU Loss**，专为解决道路灾害中小目标及类别不平衡问题设计。
-***交互式 GUI 工具**：内置基于 PyQt6 的检测界面，支持通过点击或框选（Prompts）实时提取灾害区域。
-***灵活配置**：通过 `YAML` 配置文件管理数据路径、模型超参数及训练策略。
-***自动化评估**：训练过程中自动计算 Dice 系数、IoU 等指标，并支持 TensorBoard 实时可视化。
+**全流程微调**：支持对 SAM 的 `Mask Decoder` 和 `Prompt Encoder` 进行微调（可选择性冻结 `Image Encoder` 以节省显存）。
+
+**多损失函数融合**：集成了 **Dice Loss**、**BCE Loss**、**Focal Loss** 和 **IoU Loss**，专为解决道路灾害中小目标及类别不平衡问题设计。
+
+**交互式 GUI 工具**：内置基于 PyQt6 的检测界面，支持通过点击或框选（Prompts）实时提取灾害区域。
+
+**灵活配置**：通过 `YAML` 配置文件管理数据路径、模型超参数及训练策略。
+
+**自动化评估**：训练过程中自动计算 Dice 系数、IoU 等指标，并支持 TensorBoard 实时可视化。
 
 ---
 
 ## 📁 项目结构
 
 ```text
-.
+sam_for_road_diseases
 ├── Data_Process/           # 数据处理（合并、格式转换、轻量化构建）
 ├── segment_anything/       # SAM 核心模型代码
 ├── finetune/
@@ -26,11 +30,11 @@
 │   ├── trainer.py          # 训练逻辑（支持多损失函数、优化器配置）
 │   ├── main_train.py       # 训练启动脚本
 │   ├── inference.py        # 推理接口
-│   └── vit_model/          # 存放 SAM 预训练权重 (vit_b, vit_h 等)
+│   ├── vit_model/          # 存放 SAM 预训练权重 (vit_b, vit_h 等)
+│   └── runs/               # 训练日志与模型检查点 (Checkpoints)
 ├── PyQt_UI/
 │   └── main_menu.py        # 交互式 GUI 检测入口
-├── requirements.txt        # 依赖列表
-└── runs/                   # 训练日志与模型检查点 (Checkpoints)
+└── requirements.txt        # 依赖列表
 ```
 
 ## 环境依赖
@@ -43,6 +47,7 @@
 - matplotlib
 - tqdm
 - tensorboard
+- albumentations
 
 ## 数据准备
 

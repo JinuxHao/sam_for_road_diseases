@@ -4,9 +4,14 @@
 # This source code is licensed under the license found in the
 # LICENSE file in the root directory of this source tree.
 
-import cv2  # type: ignore
+import cv2  
+import sys
+import os
+import numpy as np
+# 将segment_anything加到sys.path
+sys.path.append(os.path.join(os.path.dirname(__file__), ".."))
 
-from segment_anything import SamAutomaticMaskGenerator, sam_model_registry
+from segment_anything import SamAutomaticMaskGenerator, sam_model_registry #type: ignore
 
 import argparse
 import json
@@ -234,5 +239,27 @@ def main(args: argparse.Namespace) -> None:
 
 
 if __name__ == "__main__":
-    args = parser.parse_args()
+    # args = parser.parse_args()
+    import argparse
+    args = argparse.Namespace(
+        checkpoint="finetune\\vit_model\\sam_vit_b_01ec64.pth",  # 模型权重路径
+        model_type="vit_b",  # 模型类型
+        input="finetune\\testdata\\ashore.jpg",  # 输入图片/文件夹
+        output="./output_masks",  # 输出路径
+        # device="cuda",  # 运行设备
+        device="cpu",
+        convert_to_rle=False,  # 是否输出RLE格式
+        # AMG可选参数
+        points_per_side=32,
+        points_per_batch=64,
+        pred_iou_thresh=0.86,
+        stability_score_thresh=0.92,
+        stability_score_offset=1.0,
+        box_nms_thresh=0.7,
+        crop_n_layers=1,
+        crop_nms_thresh=0.7,
+        crop_overlap_ratio=512/1500,
+        crop_n_points_downscale_factor=2,
+        min_mask_region_area=100
+    )
     main(args)

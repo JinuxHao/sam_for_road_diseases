@@ -121,7 +121,7 @@ class PromptPredictor(nn.Module):
         all_prompts = []
         
         for b in range(batch_size):
-            cm = confidence_map[b, 0].cpu().numpy()
+            cm = confidence_map[b, 0].cpu().detach().numpy()
             
             # 应用高斯平滑
             if smoothing_factor > 0:
@@ -164,7 +164,7 @@ def build_prompt_predictor(model_type='vit_b', pretrained=None):
     
     image_embed_dim = 256
     
-    predictor = PromptPredictor(image_embed_dim=image_embed_dim)
+    predictor = PromptPredictor(image_embed_dim)
     
     if pretrained is not None:
         checkpoint = torch.load(pretrained, map_location='cpu')
@@ -202,7 +202,7 @@ if __name__ == "__main__":
     candidates = predictor.get_prompt_candidates(
         confidence_map,
         smoothing_factor=2,
-        confidence_threshold=0.2,
+        confidence_threshold=0.8,
         prompt_spacing=2
     )
     

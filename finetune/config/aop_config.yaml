@@ -1,4 +1,4 @@
-# 数据配置
+# 数据路径
 data:
   image_dir: "D:\\Download\\CodeSpace\\SAM_Road_diseases\\road_disease_dataset\\images"
   annotations:
@@ -8,33 +8,14 @@ data:
   batch_size: 16
   num_workers: 4
   image_size: 1024
-  
-# 模型配置
-model:
-  checkpoint: "segment_anything_main\\vit_model\\sam_vit_b_01ec64.pth"
-  model_type: "vit_b"
-  freeze:
-    image_encoder: true
-    prompt_encoder: false
-    mask_decoder: false
-  
-# AoP-SAM 配置（自动 prompt 生成）
-use_aop_sam: false  # 设置为 true 启用 AoP-SAM 模式
 
-aop_sam:
-  # Prompt Predictor 配置
-  predictor:
-    feature_dim: 128  # 中间特征维度
-    pretrained: null  # 预训练权重路径
-  
-  # ASF (Adaptive Sampler and Filter) 配置
-  asf:
-    smoothing_factor: 2  # 高斯平滑因子
-    confidence_threshold: 0.2  # 置信度阈值
-    prompt_spacing: 2  # prompt 间距因子
-    elimination_threshold: 0.5  # 消除阈值
-    max_iterations: 3  # 最大迭代次数
-  
+# 训练参数
+
+# SAM模型配置
+sam_model:
+  checkpoint: "finetune/vit_model/sam_vit_b_01ec64.pth"
+  model_type: "vit_b"
+    
 # 训练配置
 train:
   epochs: 50
@@ -44,12 +25,11 @@ train:
   save_interval: 10 # 每 10 个 epoch 保存一次模型
   log_interval: 10  # 每 10 个记录一次日志
   eval_interval: 1  # 每 1 个 epoch 评估一次
-  checkpoint_dir: "segment_anything_main\\runs\\sam_b1\\checkpoints"
-  log_dir: "segment_anything_main\\runs\\sam_b1\\logs"
+  checkpoint_dir: "finetune\\runs\\sam_b1\\checkpoints"
+  log_dir: "finetune\\runs\\sam_b1\\logs"
 
 # 优化器
 optimizer:
-  type: "AdamW"
   weight_decay: 1e-4
   learning_rate: 1e-5
   betas: [0.9, 0.999]
@@ -59,3 +39,4 @@ scheduler:
   type: "cosine" # 余弦衰减
   warmup_epochs: 5
   min_lr: 1e-6 # 最小学习率
+

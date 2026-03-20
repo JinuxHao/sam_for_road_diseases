@@ -1,0 +1,44 @@
+# 数据配置
+data:
+  image_dir: "D:\\Download\\CodeSpace\\SAM_Road_diseases\\road_disease_dataset\\images"
+  annotations:
+    train: "D:\\Download\\CodeSpace\\SAM_Road_diseases\\road_disease_dataset\\annotations\\train.json"
+    val: "D:\\Download\\CodeSpace\\SAM_Road_diseases\\road_disease_dataset\\annotations\\val.json"
+    test: "D:\\Download\\CodeSpace\\SAM_Road_diseases\\road_disease_dataset\\annotations\\test.json"
+  batch_size: 16
+  num_workers: 4
+  image_size: 1024
+  
+# 模型配置
+model:
+  checkpoint: "finetune/vit_model/sam_vit_b_01ec64.pth"
+  model_type: "vit_b"
+  freeze:
+    image_encoder: true
+    prompt_encoder: false
+    mask_decoder: false
+    
+# 训练配置
+train:
+  epochs: 50
+  learning_rate: 1e-5
+  weight_decay: 1e-4 # 权重衰减
+  warmup_steps: 5 
+  save_interval: 10 # 每 10 个 epoch 保存一次模型
+  log_interval: 10  # 每 10 个记录一次日志
+  eval_interval: 1  # 每 1 个 epoch 评估一次
+  checkpoint_dir: "finetune\\runs\\sam_b1\\checkpoints"
+  log_dir: "finetune\\runs\\sam_b1\\logs"
+
+# 优化器
+optimizer:
+  type: "AdamW"
+  weight_decay: 1e-4
+  learning_rate: 1e-5
+  betas: [0.9, 0.999]
+  
+# 学习率调度器
+scheduler:
+  type: "cosine" # 余弦衰减
+  warmup_epochs: 5
+  min_lr: 1e-6 # 最小学习率

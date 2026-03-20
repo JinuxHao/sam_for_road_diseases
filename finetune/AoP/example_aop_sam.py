@@ -11,7 +11,7 @@ from torch.utils.data import DataLoader
 # 添加项目路径
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from segment_anything_main.segment_anything import sam_model_registry
+from segment_anything.segment_anything import sam_model_registry
 from finetune.trainer import SAMTrainer
 from finetune.dataset import SAMDataset
 

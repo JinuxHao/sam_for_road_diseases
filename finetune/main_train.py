@@ -3,14 +3,20 @@ from torch.utils.data import DataLoader
 import yaml
 import os
 import sys
-from segment_anything import sam_model_registry
+# 将项目根目录添加到路径
+current_dir = os.path.dirname(os.path.abspath(__file__))
+project_root = os.path.dirname(current_dir)  # sam_for_road_diseases 目录
+sys.path.insert(0, project_root) # 添加项目根目录到系统路径
+# 将segment_anything 目录添加到系统路径
+segment_anything_dir = os.path.join(project_root, 'segment_anything')
+sys.path.insert(1, segment_anything_dir)
 
-sys.path.append(os.path.dirname(os.path.abspath(__file__))) # 添加当前目录到系统路径
+from segment_anything import sam_model_registry # type: ignore
 
-from finetune.dataset import SAMDataset  # 导入数据集
-from finetune.trainer import SAMTrainer  # 导入训练器
+from dataset import SAMDataset  # 导入数据集
+from trainer import SAMTrainer  # 导入训练器
 
-CONFIG_PATH = 'segment_anything_main/finetune/config/train_config.yaml'
+CONFIG_PATH = 'finetune/config/train_config.yaml'
 
 
 def create_dataloaders(config):

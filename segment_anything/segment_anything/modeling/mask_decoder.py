@@ -123,21 +123,15 @@ class MaskDecoder(nn.Module):
         tokens = torch.cat((output_tokens, sparse_prompt_embeddings), dim=1)
 
         repeat_factor = tokens.shape[0] // image_embeddings.shape[0]
+        # print("repeat_factor:",repeat_factor)
+        # print("tokens.shape[0]:",tokens.shape[0])
 
         # Expand per-image data in batch direction to be per-mask
-        # src = torch.repeat_interleave(image_embeddings, tokens.shape[0], dim=0)
         src = torch.repeat_interleave(image_embeddings, repeat_factor, dim=0)
-        # 不repeat，直接用
-        # src = image_embeddings 
-         
-        # 查看一下src的shape
-        # print("src shape:", src.shape)
-        # 查看dense_prompt_embeddings的shape
-        # print("dense_prompt_embeddings shape:", dense_prompt_embeddings.shape)
 
-        #dense_prompt_embeddings 也要 repeat 到相同 batch 维度
-        dense_prompt_embeddings = torch.repeat_interleave(dense_prompt_embeddings, repeat_factor, dim=0)
-        # print("dense_prompt_embeddings shape:", dense_prompt_embeddings.shape)
+
+        #dense_prompt_embeddings 也要 repeat 到相同batch 维度
+        dense_prompt_embeddings = torch.repeat_interleave(dense_prompt_embeddings, repeat_factor, 0)
 
         src = src + dense_prompt_embeddings
         pos_src = torch.repeat_interleave(image_pe, repeat_factor, dim=0)

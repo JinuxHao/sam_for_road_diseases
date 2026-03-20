@@ -54,6 +54,10 @@ class SAMTrainer:
         # 评估间隔
         self.eval_interval = self.config['train'].get('eval_interval', 1)
         
+        # 初始化 PromptPredictor
+        embed_dim = self.model.prompt_encoder.embed_dim if hasattr(self.model.prompt_encoder, 'embed_dim') else 256
+        self.prompt_predictor = PromptPredictor(image_embed_dim=embed_dim, feature_dim=128).to(self.device)
+        self.max_prompts = 5  # 每张图最大点数，可调
 
     def freeze_parameters(self):
         """根据配置冻结参数"""
@@ -85,6 +89,7 @@ class SAMTrainer:
         """设置优化器和学习率调度器"""
         # 只训练需要梯度的参数
         trainable_params = [p for p in self.model.parameters() if p.requires_grad]
+        trainable_params += list(self.prompt_predictor.parameters())
         
         optimizer_config = self.config['optimizer']
 
@@ -208,9 +213,37 @@ class SAMTrainer:
         
         return total_loss
 
+    def _prepare_points(self, candidates, batch_size, device):
+        """将PromptPredictor输出的点转换为SAM prompt_encoder需要的格式"""
+        all_coords, all_labels = [], []
+        for i in range(batch_size):
+            coords, confs = candidates[i]
+            if len(coords) == 0:
+                coords = np.array([[32, 32]])  # 特征图中心点
+            else:
+                zipped = sorted(zip(coords, confs), key=lambda x: x[1], reverse=True)
+                coords = np.array([x[0] for x in zipped[:self.max_prompts]])
+            # 缩放到原图尺度（假设1024/64=16）
+            coords = coords * 16 + 8
+            coords_tensor = torch.tensor(coords, dtype=torch.float32, device=device)
+            num_points = coords_tensor.shape[0]
+            if num_points < self.max_prompts:
+                pad = torch.zeros((self.max_prompts - num_points, 2), device=device)
+                coords_tensor = torch.cat([coords_tensor, pad], dim=0)
+                labels = torch.cat([
+                    torch.ones(num_points, dtype=torch.long, device=device),
+                    torch.full((self.max_prompts - num_points,), -1, dtype=torch.long, device=device)
+                ], dim=0)
+            else:
+                labels = torch.ones(self.max_prompts, dtype=torch.long, device=device)
+            all_coords.append(coords_tensor)
+            all_labels.append(labels)
+        return torch.stack(all_coords), torch.stack(all_labels)
+
     def train_epoch(self, train_loader):
         """训练一个 epoch"""
         self.model.train() # 切换到训练模式
+        self.prompt_predictor.train()
         
         # 记录总损失和总 Dice 分数，用于计算平均值
         total_loss = 0
@@ -227,16 +260,13 @@ class SAMTrainer:
             point_labels = batch['point_labels'].to(self.device)
             bbox = batch['bbox'].to(self.device)
 
-            # 前向传播
+            # --- 使用PromptPredictor生成点 ---
             image_embeddings = self.model.image_encoder(image)
-            img_embed_dim = image_embeddings.shape[-1] # 获取嵌入维度
+            confidence_map = self.prompt_predictor(image_embeddings)
+            prompt_candidates = self.prompt_predictor.get_prompt_candidates(confidence_map, confidence_threshold=0.8)
+            point_coords, point_labels = self._prepare_points(prompt_candidates, batch_size, self.device)
+            # --- end ---
 
-            predictor = PromptPredictor(img_embed_dim)
-
-            confidence_map = predictor(image_embeddings) # predictor前向传播
-
-            prompt_candidates = predictor.get_prompt_candidates(confidence_map)
-            
             # 稀疏提示
             sparse_embeddings, dense_embeddings = self.model.prompt_encoder(
                 points=(point_coords, point_labels),
@@ -261,7 +291,12 @@ class SAMTrainer:
             )
             
             # 计算损失
-            loss = self.criterion(masks, gt_mask)
+            seg_loss = self.criterion(masks, gt_mask)
+
+            # 计算 PromptPredictor 的损失（与 GT mask 的 MSE）
+            gt_mask_small = F.interpolate(gt_mask, size=(64, 64), mode='bilinear', align_corners=False)
+            prompt_loss = F.mse_loss(confidence_map, gt_mask_small)
+            loss = seg_loss + 0.1 * prompt_loss
             
             # 反向传播
             self.optimizer.zero_grad() # 清空梯度
@@ -288,7 +323,7 @@ class SAMTrainer:
                 step = self.current_epoch * len(train_loader) + batch_idx
                 self.writer.add_scalar('train/loss', loss.item(), step)
                 self.writer.add_scalar('train/dice', dice.item(), step)
-                self.writer.add_scalar('train/lr', self.optimizer.param_groups[0]['lr'], step)
+                self.writer.add_scalar('train/prompt_loss', prompt_loss.item(), step)
         
         avg_loss = total_loss / len(train_loader)
         avg_dice = total_dice / len(train_loader)
@@ -299,6 +334,7 @@ class SAMTrainer:
     def validate(self, val_loader):
         """验证"""
         self.model.eval()
+        self.prompt_predictor.eval()
         total_loss = 0
         total_dice = 0
         
@@ -307,12 +343,13 @@ class SAMTrainer:
             for batch in pbar:
                 image = batch['image'].to(self.device)
                 gt_mask = batch['mask'].to(self.device)
-                point_coords = batch['point_coords'].to(self.device)
-                point_labels = batch['point_labels'].to(self.device)
-                bbox = batch['bbox'].to(self.device)
-                
-                # 前向传播
+
                 image_embeddings = self.model.image_encoder(image)
+                confidence_map = self.prompt_predictor(image_embeddings)
+                prompt_candidates = self.prompt_predictor.get_prompt_candidates(confidence_map, confidence_threshold=0.3)
+                point_coords, point_labels = self._prepare_points(prompt_candidates, image.shape[0], self.device)
+
+                bbox = batch['bbox'].to(self.device)
                 
                 sparse_embeddings, dense_embeddings = self.model.prompt_encoder(
                     points=(point_coords, point_labels),
@@ -442,6 +479,7 @@ class SAMTrainer:
     def test(self, test_loader):
         """在测试集上评估"""
         self.model.eval()
+        self.prompt_predictor.eval()
         total_loss = 0
         total_dice = 0
         results = []
@@ -452,12 +490,14 @@ class SAMTrainer:
                 #与validate类似的计算
                 image = batch['image'].to(self.device)
                 gt_mask = batch['mask'].to(self.device)
-                point_coords = batch['point_coords'].to(self.device)
-                point_labels = batch['point_labels'].to(self.device)
-                bbox = batch['bbox'].to(self.device)
-                
+
                 image_embeddings = self.model.image_encoder(image)
-                
+                confidence_map = self.prompt_predictor(image_embeddings)
+                prompt_candidates = self.prompt_predictor.get_prompt_candidates(confidence_map, confidence_threshold=0.3)
+                point_coords, point_labels = self._prepare_points(prompt_candidates, image.shape[0], self.device)
+
+                bbox = batch['bbox'].to(self.device)
+
                 sparse_embeddings, dense_embeddings = self.model.prompt_encoder(
                     points=(point_coords, point_labels),
                     boxes=bbox,

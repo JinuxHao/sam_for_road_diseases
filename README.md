@@ -51,7 +51,6 @@
 
 - 支持断点续训、验证、测试等功能，具体参数可通过命令行指定。
 
-
 ## 数据格式说明
 
 - **COCO标注**：每个 annotation 包含 segmentation（RLE或多边形）、bbox、image_id、category_id 等。

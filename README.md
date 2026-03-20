@@ -1,29 +1,36 @@
-# 使用SAM模型微调后用于道路灾害提取
+# SAM-Road-Diseases: 道路灾害分割与微调框架
 
-本项目展示了如何使用SAM（Segment Anything Model）模型进行微调，以实现道路灾害的自动提取。通过对预训练的SAM模型进行微调，我们能够提高其在特定任务上的表现，从而更准确地识别和提取道路上的各种灾害信息。
+本项目基于 Meta 的 **Segment Anything Model (SAM)**，针对道路灾害（如裂缝、坑洼等）识别任务进行了深度定制和微调。项目包含完整的训练流水线、预处理脚本以及基于 PyQt6 的可视化交互检测工具。
 
-## 项目结构
+---
 
-```segment_anything_main/
-├── main_train.py           # 主训练脚本
+## 🚀 核心功能
+
+***全流程微调**：支持对 SAM 的 `Mask Decoder` 和 `Prompt Encoder` 进行微调（可选择性冻结 `Image Encoder` 以节省显存）。
+***多损失函数融合**：集成了 **Dice Loss**、**BCE Loss**、**Focal Loss** 和 **IoU Loss**，专为解决道路灾害中小目标及类别不平衡问题设计。
+***交互式 GUI 工具**：内置基于 PyQt6 的检测界面，支持通过点击或框选（Prompts）实时提取灾害区域。
+***灵活配置**：通过 `YAML` 配置文件管理数据路径、模型超参数及训练策略。
+***自动化评估**：训练过程中自动计算 Dice 系数、IoU 等指标，并支持 TensorBoard 实时可视化。
+
+---
+
+## 📁 项目结构
+
+```text
+.
+├── Data_Process/           # 数据处理（合并、格式转换、轻量化构建）
+├── segment_anything/       # SAM 核心模型代码
 ├── finetune/
-│   ├── dataset.py          # 数据集定义与处理
-│   ├── trainer.py          # 训练器类
-│   ├── inference.py        # 推理与可视化
-│   ├── utils.py            # 数据增强与可视化工具
-│   └── config/
-│       └── train_config.yaml # 训练配置文件
-├── segment_anything/
-│   ├── modeling/           # SAM模型结构
-│   ├── utils/              # SAM工具函数
-│   └── ...                 # 其他SAM相关代码
-├── vit_model/              # 预训练权重
-│   └── sam_vit_b_01ec64.pth
-│   └── sam_vit_h_4b8939.pth
-└── runs/                   # 训练日志与模型保存
-    └── sam_b1/
-        ├── checkpoints/
-        └── logs/
+│   ├── config/             # 训练配置文件 (train_config.yaml)
+│   ├── dataset.py          # COCO 格式数据集适配器
+│   ├── trainer.py          # 训练逻辑（支持多损失函数、优化器配置）
+│   ├── main_train.py       # 训练启动脚本
+│   ├── inference.py        # 推理接口
+│   └── vit_model/          # 存放 SAM 预训练权重 (vit_b, vit_h 等)
+├── PyQt_UI/
+│   └── main_menu.py        # 交互式 GUI 检测入口
+├── requirements.txt        # 依赖列表
+└── runs/                   # 训练日志与模型检查点 (Checkpoints)
 ```
 
 ## 环境依赖
@@ -44,21 +51,6 @@
 
 - 支持断点续训、验证、测试等功能，具体参数可通过命令行指定。
 
-## 推理与可视化
-
-使用inference.py脚本进行推理，可视化结果。
-
-```python
-from segment_anything_main.finetune.inference import SAMInference
-
-inference = SAMInference(checkpoint_path="runs/sam_b1/checkpoints/best_model.pth", model_type="vit_b")
-image = cv2.imread("test_image.jpg")
-image = cv2.cvtColor(image, cv2.COLOR_BGR2RGB)
-input_point = np.array([[500, 300], [600, 400]])
-input_label = np.array([1, 0])
-masks, scores, _ = inference.predict(image=image, input_point=input_point, input_label=input_label)
-fig = inference.visualize(image, masks, scores, input_point, input_label)
-```
 
 ## 数据格式说明
 

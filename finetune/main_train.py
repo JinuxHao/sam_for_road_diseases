@@ -16,10 +16,10 @@ from segment_anything import sam_model_registry # type: ignore
 from dataset import SAMDataset  # 导入数据集
 from trainer import SAMTrainer  # 导入训练器
 
-CONFIG_PATH = 'finetune/config/train_config.yaml'
+CONFIG_PATH = 'sam_for_road_diseases/finetune/config/train_config.yaml'
 
 
-def create_dataloaders(config):
+def create_dataloaders(config, sam_model):
     """创建训练、验证和测试数据加载器"""
     data_config = config['data']
     
@@ -28,7 +28,8 @@ def create_dataloaders(config):
         annotation_file=data_config['annotations']['train'],
         image_dir=data_config['image_dir'],
         split='train',
-        image_size=data_config['image_size']
+        image_size=data_config['image_size'],
+        sam_model=sam_model
     )
     
     train_loader = DataLoader(
@@ -47,7 +48,8 @@ def create_dataloaders(config):
             annotation_file=data_config['annotations']['val'],
             image_dir=data_config['image_dir'],
             split='val',
-            image_size=data_config['image_size']
+            image_size=data_config['image_size'],
+            sam_model=sam_model
         )
         
         val_loader = DataLoader(
@@ -65,7 +67,8 @@ def create_dataloaders(config):
             annotation_file=data_config['annotations']['test'],
             image_dir=data_config['image_dir'],
             split='test',
-            image_size=data_config['image_size']
+            image_size=data_config['image_size'],
+            sam_model=sam_model
         )
         
         test_loader = DataLoader(
@@ -108,11 +111,11 @@ if __name__ == "__main__":
     with open(config, 'r', encoding='utf-8') as f:
         config = yaml.safe_load(f)
     
-    # 创建数据加载器
-    train_loader, val_loader, test_loader = create_dataloaders(config)
-    
     # 加载模型
     sam = load_sam_model(config)
+    
+    # 创建数据加载器
+    train_loader, val_loader, test_loader = create_dataloaders(config,sam_model = sam)
     
     # 创建训练器
     trainer = SAMTrainer(sam, config)

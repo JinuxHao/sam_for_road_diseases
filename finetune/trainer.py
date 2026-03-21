@@ -32,8 +32,6 @@ class SAMTrainer:
         # 冻结部分参数
         self.freeze_parameters()
         
-        # 设置优化器
-        self.setup_optimizer()
         
         # 设置损失函数
         self.criterion = self.total_loss
@@ -59,12 +57,16 @@ class SAMTrainer:
         self.prompt_predictor = PromptPredictor(image_embed_dim=embed_dim, feature_dim=128).to(self.device)
         self.max_prompts = 5  # 每张图最大点数，可调
 
+        # 设置优化器
+        self.setup_optimizer()
+
+
     def freeze_parameters(self):
         """根据配置冻结参数"""
         freeze_config = self.config['model']['freeze']
 
         # 先冻结所有骨干网络
-        for name, param in self.model.image_encoder.named_parameters():
+        for name, param in self.model.named_parameters():
             param.requires_grad = False
 
 
@@ -89,7 +91,7 @@ class SAMTrainer:
         """设置优化器和学习率调度器"""
         # 只训练需要梯度的参数
         trainable_params = [p for p in self.model.parameters() if p.requires_grad]
-        trainable_params += list(self.prompt_predictor.parameters())
+        # trainable_params += list(self.prompt_predictor.parameters())
         
         optimizer_config = self.config['optimizer']
 
@@ -118,7 +120,8 @@ class SAMTrainer:
             self.scheduler = optim.lr_scheduler.CosineAnnealingLR(
                 self.optimizer,
                 T_max=self.config['train']['epochs'],
-                eta_min=scheduler_config.get('min_lr', 1e-6)
+                eta_min=scheduler_config.get('min_lr', 1e-6),
+                last_epoch=scheduler_config.get('last_epoch', -1),
             )
         else:
             step_size = scheduler_config.get('step_size', 10)
@@ -130,33 +133,56 @@ class SAMTrainer:
             )
     
 
-    def dice_score(self, pred, target, weight_fg=0.8, weight_bg=0.2, smooth=1e-4):
+    # def dice_score(self, pred, target, weight_fg=0.8, weight_bg=0.2, smooth=1e-4):
+    #     """
+    #     计算Dice分数，用于评估
+    #     """
+    #     pred = torch.sigmoid(pred)
+
+    #     pred_flat = pred.view(-1)
+    #     target_flat = target.view(-1)
+
+    #     intersection = (pred_flat * target_flat).sum()
+    #     union = pred_flat.sum() + target_flat.sum()
+    #     dice = (2. * intersection + smooth) / (union + smooth)
+    #     return dice
+
+    def dice_loss(self, pred, target, weight_fg=0.8, weight_bg=0.2, smooth=1e-4):
+        """加权 Dice 损失（前景/背景加权，输入为 logits）
+
+        Args:
+            pred: logits，形状 (N, 1, H, W) 或 (N, H, W)
+            target: 0/1 mask，形状与 pred 可广播一致
+            weight_fg: 前景 Dice 权重
+            weight_bg: 背景 Dice 权重
+            smooth: 平滑项，避免除零
         """
-        计算Dice分数，用于评估
-        """
-        pred = torch.sigmoid(pred)
+        pred_prob = torch.sigmoid(pred)
 
-        pred_flat = pred.view(-1)
-        target_flat = target.view(-1)
+        # 展平
+        pred_flat = pred_prob.contiguous().view(-1)
+        target_flat = target.contiguous().view(-1).float()
 
-        intersection = (pred_flat * target_flat).sum()
-        union = pred_flat.sum() + target_flat.sum()
-        dice = (2. * intersection + smooth) / (union + smooth)
-        return dice
+        # 前景 dice
+        inter_fg = (pred_flat * target_flat).sum()
+        denom_fg = pred_flat.sum() + target_flat.sum()
+        dice_fg = (2.0 * inter_fg + smooth) / (denom_fg + smooth)
 
-    def dice_loss(self, pred, target, smooth=1e-4):
-        """
-        标准Dice损失（适用于二值分割，输入为logits）
-        """
-        pred = torch.sigmoid(pred)
+        # 背景 dice（对 1-target 计算）
+        pred_bg = 1.0 - pred_flat
+        target_bg = 1.0 - target_flat
+        inter_bg = (pred_bg * target_bg).sum()
+        denom_bg = pred_bg.sum() + target_bg.sum()
+        dice_bg = (2.0 * inter_bg + smooth) / (denom_bg + smooth)
 
-        pred_flat = pred.view(-1)
-        target_flat = target.view(-1)
+        # 归一化权重，避免用户传入不合理导致尺度变化
+        w_sum = float(weight_fg + weight_bg)
+        if w_sum <= 0:
+            weight_fg, weight_bg = 0.5, 0.5
+            w_sum = 1.0
 
-        intersection = (pred_flat * target_flat).sum()
-        union = pred_flat.sum() + target_flat.sum()
-        dice = (2. * intersection + smooth) / (union + smooth)
-        return 1 - dice
+        loss = 1.0 - ((weight_fg * dice_fg + weight_bg * dice_bg) / w_sum)
+        return loss
 
     def BCE_loss(self, pred, target):
         """
@@ -262,10 +288,9 @@ class SAMTrainer:
 
             # --- 使用PromptPredictor生成点 ---
             image_embeddings = self.model.image_encoder(image)
-            confidence_map = self.prompt_predictor(image_embeddings)
-            prompt_candidates = self.prompt_predictor.get_prompt_candidates(confidence_map, confidence_threshold=0.8)
-            point_coords, point_labels = self._prepare_points(prompt_candidates, batch_size, self.device)
-            # --- end ---
+            # confidence_map = self.prompt_predictor(image_embeddings)
+            # prompt_candidates = self.prompt_predictor.get_prompt_candidates(confidence_map, confidence_threshold=0.8)
+            # point_coords, point_labels = self._prepare_points(prompt_candidates, batch_size, self.device)
 
             # 稀疏提示
             sparse_embeddings, dense_embeddings = self.model.prompt_encoder(
@@ -274,7 +299,7 @@ class SAMTrainer:
                 masks=None
             )
 
-            # 预测 mask
+            # 预测 mask（low_res_masks 为 logits）
             low_res_masks, iou_predictions = self.model.mask_decoder(
                 image_embeddings=image_embeddings,
                 image_pe=self.model.prompt_encoder.get_dense_pe(),
@@ -282,31 +307,36 @@ class SAMTrainer:
                 dense_prompt_embeddings=dense_embeddings,
                 multimask_output=False
             )
-            
-            # 上采样到原始大小
-            masks = self.model.postprocess_masks(
+
+            # 将 logits 插值到 gt_mask 尺寸，确保损失函数输入确实是 logits
+            logits = F.interpolate(
                 low_res_masks,
-                input_size=(1024, 1024),
-                original_size=tuple(batch['original_size'][0].numpy())
+                size=gt_mask.shape[-2:],
+                mode='bilinear',
+                align_corners=False
             )
-            
-            # 计算损失
-            seg_loss = self.criterion(masks, gt_mask)
+
+            # 计算损失（criterion 内部按 logits 设计：dice/bce/focal/iou）
+            seg_loss = self.criterion(logits, gt_mask)
 
             # 计算 PromptPredictor 的损失（与 GT mask 的 MSE）
-            gt_mask_small = F.interpolate(gt_mask, size=(64, 64), mode='bilinear', align_corners=False)
-            prompt_loss = F.mse_loss(confidence_map, gt_mask_small)
-            loss = seg_loss + 0.1 * prompt_loss
+            # gt_mask_small = F.interpolate(gt_mask, size=(64, 64), mode='bilinear', align_corners=False)
+            # prompt_loss = F.mse_loss(confidence_map, gt_mask_small)
+            # loss = seg_loss + 0.1 * prompt_loss
+            loss = seg_loss
             
             # 反向传播
             self.optimizer.zero_grad() # 清空梯度
             loss.backward()
             self.optimizer.step()
             
-            # 计算 Dice 系数
+            # 计算 Dice（按概率>0.5，不对二值 mask 再 sigmoid）
             with torch.no_grad():
-                pred_mask = (masks > 0).float()
-                dice = self.dice_score(pred_mask, gt_mask)
+                prob = torch.sigmoid(logits)
+                pred_mask = (prob > 0.5).float()
+
+                # dice_score = 1 - dice_loss(logits, gt)
+                dice = 1.0 - self.dice_loss(logits, gt_mask)
             
             total_loss += loss.item() # 累加损失
             total_dice += dice.item() # 累加 Dice
@@ -323,7 +353,7 @@ class SAMTrainer:
                 step = self.current_epoch * len(train_loader) + batch_idx
                 self.writer.add_scalar('train/loss', loss.item(), step)
                 self.writer.add_scalar('train/dice', dice.item(), step)
-                self.writer.add_scalar('train/prompt_loss', prompt_loss.item(), step)
+                # self.writer.add_scalar('train/prompt_loss', prompt_loss.item(), step)
         
         avg_loss = total_loss / len(train_loader)
         avg_dice = total_dice / len(train_loader)
@@ -333,8 +363,8 @@ class SAMTrainer:
     
     def validate(self, val_loader):
         """验证"""
-        self.model.eval()
-        self.prompt_predictor.eval()
+        self.model.eval() # 使用评估模式
+        # self.prompt_predictor.eval() 
         total_loss = 0
         total_dice = 0
         
@@ -345,11 +375,10 @@ class SAMTrainer:
                 gt_mask = batch['mask'].to(self.device)
 
                 image_embeddings = self.model.image_encoder(image)
-                confidence_map = self.prompt_predictor(image_embeddings)
-                prompt_candidates = self.prompt_predictor.get_prompt_candidates(confidence_map, confidence_threshold=0.3)
-                point_coords, point_labels = self._prepare_points(prompt_candidates, image.shape[0], self.device)
 
                 bbox = batch['bbox'].to(self.device)
+                point_coords = batch['point_coords'].to(self.device)
+                point_labels = batch['point_labels'].to(self.device)
                 
                 sparse_embeddings, dense_embeddings = self.model.prompt_encoder(
                     points=(point_coords, point_labels),
@@ -364,16 +393,16 @@ class SAMTrainer:
                     dense_prompt_embeddings=dense_embeddings,
                     multimask_output=False
                 )
-                
-                masks = self.model.postprocess_masks(
+
+                logits = F.interpolate(
                     low_res_masks,
-                    input_size=(1024, 1024),
-                    original_size=tuple(batch['original_size'][0].numpy())
+                    size=gt_mask.shape[-2:],
+                    mode='bilinear',
+                    align_corners=False
                 )
                 
-                loss = self.criterion(masks, gt_mask)
-                pred_mask = (masks > 0).float()
-                dice = self.dice_score(pred_mask, gt_mask)
+                loss = self.criterion(logits, gt_mask)
+                dice = 1.0 - self.dice_loss(logits, gt_mask)
                 
                 total_loss += loss.item()
                 total_dice += dice.item()
@@ -387,7 +416,6 @@ class SAMTrainer:
         avg_dice = total_dice / len(val_loader)
         
         return avg_loss, avg_dice
-    
 
     def save_checkpoint(self, epoch, loss, is_best=False):
         """保存检查点"""
@@ -435,7 +463,7 @@ class SAMTrainer:
             print(f"Epoch {epoch+1}/{num_epochs}")
             print(f"{'='*50}") 
             
-            # 训练
+            # 进行一次训练 epoch
             train_loss, train_dice = self.train_epoch(train_loader)
             
             # 验证（根据间隔）
@@ -445,7 +473,8 @@ class SAMTrainer:
             
             # 更新学习率
             if self.scheduler:
-                self.scheduler.eta_min = float(self.scheduler.eta_min) #type: ignore
+                if self.scheduler.eta_min is not None: #type: ignore
+                    self.scheduler.eta_min = float(self.scheduler.eta_min) #type: ignore
                 self.scheduler.step()
             
             # 记录到TensorBoard
@@ -511,16 +540,16 @@ class SAMTrainer:
                     dense_prompt_embeddings=dense_embeddings,
                     multimask_output=False
                 )
-                
-                masks = self.model.postprocess_masks(
+
+                logits = F.interpolate(
                     low_res_masks,
-                    input_size=(1024, 1024),
-                    original_size=tuple(batch['original_size'][0].numpy())
+                    size=gt_mask.shape[-2:],
+                    mode='bilinear',
+                    align_corners=False
                 )
                 
-                loss = self.criterion(masks, gt_mask)
-                pred_mask = (masks > 0).float()
-                dice = self.dice_score(pred_mask, gt_mask)
+                loss = self.criterion(logits, gt_mask)
+                dice = 1.0 - self.dice_loss(logits, gt_mask)
                 
                 total_loss += loss.item()
                 total_dice += dice.item()
@@ -537,10 +566,10 @@ class SAMTrainer:
                     'loss': loss.item(),
                     'dice': dice.item()
                 })
-        
+
         avg_loss = total_loss / len(test_loader)
         avg_dice = total_dice / len(test_loader)
-        
+
         # 保存测试结果
         test_results = {
             'avg_loss': avg_loss,
@@ -548,17 +577,17 @@ class SAMTrainer:
             'results': results,
             'config': self.config
         }
-        
+
         results_file = os.path.join(
             self.config['train']['checkpoint_dir'],
             'test_results.json'
         )
         with open(results_file, 'w') as f:
             json.dump(test_results, f, indent=2)
-        
+
         print(f"\nTest Results:")
         print(f"Average Loss: {avg_loss:.4f}")
         print(f"Average Dice: {avg_dice:.4f}")
         print(f"Results saved to {results_file}")
-        
+
         return avg_loss, avg_dice

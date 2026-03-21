@@ -21,11 +21,9 @@ model:
 # 训练配置
 train:
   epochs: 50
-  learning_rate: 1e-5
-  weight_decay: 1e-4 # 权重衰减
   warmup_steps: 5 
   save_interval: 10 # 每 10 个 epoch 保存一次模型
-  log_interval: 10  # 每 10 个记录一次日志
+  log_interval: 5  # 每 5 个记录一次日志
   eval_interval: 1  # 每 1 个 epoch 评估一次
   checkpoint_dir: "finetune\\runs\\sam_b1\\checkpoints"
   log_dir: "finetune\\runs\\sam_b1\\logs"
@@ -33,12 +31,15 @@ train:
 # 优化器
 optimizer:
   type: "AdamW"
-  weight_decay: 1e-4
-  learning_rate: 1e-5
-  betas: [0.9, 0.999]
+  weight_decay: 1e-4 # 权重衰减
+  learning_rate: 1e-4 # 学习率
+  betas: [0.9, 0.999] # AdamW 的 beta 参数
   
 # 学习率调度器
 scheduler:
-  type: "cosine" # 余弦衰减
-  warmup_epochs: 5
+  type: "ReduceLROnPlateau" # 学习率调度器类型：遇到指标不提升时降低学习率
+  factor: 0.1 # 学习率降低的因子
+  monitor: "dice" # 监控的指标
+  mode: "max" # 监控指标的模式，'min' 表示当指标停止下降时降低学习率，'max' 表示当指标停止上升时降低学习率
+  patience: 5 # 多少个 epoch 不提升后降低学习率
   min_lr: 1e-6 # 最小学习率

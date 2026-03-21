@@ -4,7 +4,7 @@
 
 ---
 
-## 🚀 核心功能
+## 核心功能
 
 **关键位置微调**：支持对 SAM 的 `Mask Decoder` 和 `Prompt Encoder` 进行微调（选择性冻结 `Image Encoder` 以节省显存）。
 

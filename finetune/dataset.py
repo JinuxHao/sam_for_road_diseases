@@ -106,7 +106,7 @@ class SAMDataset(Dataset):
                     contrast_limit=0.1,
                 ),
 
-                # ✅ SAM 风格 normalize：在 0-255 域做 (x-mean)/std
+                # SAM 风格 normalize：在 0-255 域做 (x-mean)/std
                 A.Normalize(
                     mean=self.pixel_mean,
                     std=self.pixel_std,
@@ -117,11 +117,6 @@ class SAMDataset(Dataset):
         else:
             transforms = [
                 A.Resize(self.image_size, self.image_size),
-                A.Normalize(
-                    mean=self.pixel_mean,
-                    std=self.pixel_std,
-                    max_pixel_value=255.0,
-                ),
                 ToTensorV2(),
             ]
 

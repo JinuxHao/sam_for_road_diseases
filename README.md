@@ -6,7 +6,7 @@
 
 ## 🚀 核心功能
 
-**全流程微调**：支持对 SAM 的 `Mask Decoder` 和 `Prompt Encoder` 进行微调（可选择性冻结 `Image Encoder` 以节省显存）。
+**关键位置微调**：支持对 SAM 的 `Mask Decoder` 和 `Prompt Encoder` 进行微调（选择性冻结 `Image Encoder` 以节省显存）。
 
 **多损失函数融合**：集成了 **Dice Loss**、**BCE Loss**、**Focal Loss** 和 **IoU Loss**，专为解决道路灾害中小目标及类别不平衡问题设计。
 
@@ -54,13 +54,13 @@ sam_for_road_diseases
 1. 编辑 train_config.yaml，配置数据路径、模型类型、训练参数等。
 2. 运行主训练脚本 main_train.py，开始训练。
 
-- 支持断点续训、验证、测试等功能，具体参数可通过命令行指定。
+- 支持断点续训、验证、测试等功能。
 
 ## 数据格式说明
 
 - **COCO标注**：每个 annotation 包含 segmentation（RLE或多边形）、bbox、image_id、category_id 等。
-- **提示点**：自动采样 mask 前景/背景点，或可自定义。
-- **bbox**：可作为辅助提示。
+- **提示点**：自动采样 mask 前景/背景点(prompt predictor)，或可自定义。
+- **bbox**：作为辅助提示。
 
 ## 结果评估
 

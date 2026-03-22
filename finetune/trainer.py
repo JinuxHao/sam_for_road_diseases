@@ -11,7 +11,7 @@ import numpy as np
 import json
 import torch.nn.functional as F
 
-from data_Process.prompt_predictor import PromptPredictor
+# from data_Process.prompt_predictor import PromptPredictor
 from segment_anything import SamPredictor # type: ignore
 
 class SAMTrainer:

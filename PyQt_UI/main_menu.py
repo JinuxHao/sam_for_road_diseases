@@ -17,7 +17,7 @@ from PyQt6.QtCore import (
 # =============================================================================
 # 路径与参数设置
 SAM_PATH = "segment_anything"
-CHECKPOINTS_PATH = "finetune\\runs\\sam_b1\\checkpoints\\best_model1.pth"
+CHECKPOINTS_PATH = "finetune\\runs\\sam_b1\\checkpoints\\best_model.pth"
 MODEL_TYPE = "vit_b"
 # =============================================================================
 

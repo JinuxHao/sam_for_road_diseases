@@ -87,26 +87,21 @@ class SAMDataset(Dataset):
 
         关键约定：
         - keypoints 使用 Albumentations 的 KeypointParams(format='xy')，即 (x, y)
-        - bbox 使用 COCO 格式 (x, y, w, h)
+        - bbox 在增强阶段使用 COCO 格式 (x, y, w, h)
+        - 返回给训练器时将 bbox 转成 SAM 需要的 XYXY
         - 图像 normalize 使用 SAM 的 pixel_mean/std（0-255域），与 SAM 官方 preprocess 对齐
         """
         if self.split == 'train':
             transforms = [
                 A.Resize(self.image_size, self.image_size),
-
-                # 几何增强（会同步作用于 image/mask/keypoints/bboxes）
                 A.HorizontalFlip(p=0.5),
                 A.VerticalFlip(p=0.5),
                 A.RandomRotate90(p=0.5),
-
-                # 颜色增强（只作用于 image）
                 A.RandomBrightnessContrast(
                     p=0.2,
                     brightness_limit=0.1,
                     contrast_limit=0.1,
                 ),
-
-                # SAM 风格 normalize：在 0-255 域做 (x-mean)/std
                 A.Normalize(
                     mean=self.pixel_mean,
                     std=self.pixel_std,
@@ -115,12 +110,17 @@ class SAMDataset(Dataset):
                 ToTensorV2(),
             ]
         else:
+            # ✅ val/test 也必须 Normalize，保证与训练分布一致
             transforms = [
                 A.Resize(self.image_size, self.image_size),
+                A.Normalize(
+                    mean=self.pixel_mean,
+                    std=self.pixel_std,
+                    max_pixel_value=255.0,
+                ),
                 ToTensorV2(),
             ]
 
-        # bbox 可能因为可见性被过滤；为了保证读取 bboxes[0] 不会空，min_visibility 设为 0.0
         bbox_params = A.BboxParams(
             format='coco',
             min_area=1,
@@ -165,16 +165,12 @@ class SAMDataset(Dataset):
         image = cv2.cvtColor(image, cv2.COLOR_BGR2RGB)
         original_size = image.shape[:2]  # (H, W)
 
-        # mask: np.uint8, shape [H, W], value 0/1
         mask = self.decode_mask(ann, original_size)
 
-        # point_coords: np.float32, shape [N,2], 坐标格式 MUST be (x,y)
-        # point_labels: np.float32, shape [N], 1/0
         point_coords, point_labels = self.get_point_prompts(ann, mask)
 
         # ✅ 只选择一个点进行提示：优先取正点(标签=1)。
-        # 修复原来的逻辑错误：len(point_coords) == 1 时也应该能选出点。
-        point_coord = []  # Albumentations 需要 list[tuple(x,y)] 或 list[list]
+        point_coord = []
         point_label = []
         if len(point_coords) >= 1:
             pos_indices = np.where(point_labels == 1)[0]
@@ -182,16 +178,18 @@ class SAMDataset(Dataset):
                 chosen_index = int(np.random.choice(pos_indices))
             else:
                 chosen_index = 0
-
-            # Albumentations keypoints 传入: list of (x,y)
             chosen_xy = point_coords[chosen_index].tolist()
             point_coord = [chosen_xy]
-            point_label = [float(point_labels[chosen_index])]
+            point_label = [int(point_labels[chosen_index])]
 
-        # bbox: np.float32, shape [4], COCO (x,y,w,h)
-        bbox = self.get_bbox_prompt(ann)
+        # ✅ 空提示时提供占位点，label=-1（SAM 语义：ignore）
+        if len(point_coord) == 0:
+            h, w = mask.shape
+            point_coord = [[float(w / 2.0), float(h / 2.0)]]
+            point_label = [-1]
 
-        # 应用变换：会同步变换 image/mask/keypoints/bboxes
+        bbox = self.get_bbox_prompt(ann)  # COCO (x,y,w,h)
+
         transformed = self.transform(
             image=image,
             mask=mask,
@@ -199,33 +197,32 @@ class SAMDataset(Dataset):
             bboxes=[bbox],
         )
 
-        # transformed['image']: torch.FloatTensor [3,H,W]
-        # transformed['mask']: torch.Tensor [H,W]
         transformed_image = transformed['image']
         transformed_mask = transformed['mask'].unsqueeze(0).float()  # [1,H,W]
 
-        # keypoints: list[(x,y)] -> np.ndarray [K,2]
         transformed_point = np.array(transformed.get('keypoints', []), dtype=np.float32)
 
-        # bbox: list[(x,y,w,h)]，兜底保证不空
         bboxes_out = transformed.get('bboxes', [])
         if len(bboxes_out) == 0:
-            transformed_bbox = np.array(bbox, dtype=np.float32)
+            bbox_coco = np.array(bbox, dtype=np.float32)
         else:
-            transformed_bbox = np.array(bboxes_out[0], dtype=np.float32)
+            bbox_coco = np.array(bboxes_out[0], dtype=np.float32)
+
+        # ✅ COCO (x,y,w,h) -> XYXY (x0,y0,x1,y1) for SAM
+        x, y, w, h = bbox_coco.tolist()
+        bbox_xyxy = np.array([x, y, x + w, y + h], dtype=np.float32)
 
         return {
             'image': transformed_image,
             'mask': transformed_mask,
-
-            # 这里保持为 numpy，trainer 会 torch.tensor(...).to(device)
             'point_coords': transformed_point,
-            'point_labels': np.array(point_label, dtype=np.float32),
-            'bbox': transformed_bbox,
-
-            'original_size': torch.tensor(original_size),
-            'image_id': torch.tensor(image_info['id']),
-            'annotation_id': torch.tensor(ann['id']),
+            # ✅ labels 必须是 int64，且与 point_coords 数量对齐
+            'point_labels': np.asarray(point_label, dtype=np.int64),
+            'bbox': bbox_xyxy,
+            # ✅ original_size 显式 int64
+            'original_size': torch.tensor(original_size, dtype=torch.int64),
+            'image_id': torch.tensor(image_info['id'], dtype=torch.int64),
+            'annotation_id': torch.tensor(ann['id'], dtype=torch.int64),
             'image_path': image_path,
         }
 
@@ -249,6 +246,22 @@ class SAMDataset(Dataset):
 
         return mask.astype(np.uint8)
 
+    def get_bbox_prompt(self, ann):
+        """获取bbox提示
+
+        返回：np.ndarray float32, shape [4], COCO (x,y,w,h)
+        """
+        if 'bbox_prompt' in ann:
+            bbox = np.array(ann['bbox_prompt'], dtype=np.float32)
+        else:
+            bbox = np.array(ann['bbox'], dtype=np.float32)
+
+        # ✅ 确保 shape=[4]
+        bbox = bbox.reshape(-1).astype(np.float32)
+        if bbox.size != 4:
+            bbox = np.array([0, 0, 1, 1], dtype=np.float32)
+        return bbox
+
     def get_point_prompts(self, ann, mask, num_points=10):
         """获取点提示
 
@@ -258,20 +271,16 @@ class SAMDataset(Dataset):
         """
         if 'point_coords' in ann and 'point_labels' in ann:
             point_coords = np.array(ann['point_coords'], dtype=np.float32)
-            point_labels = np.array(ann['point_labels'], dtype=np.float32)
-            if len(point_coords) > 0:
-                return point_coords, point_labels
+            point_labels = np.array(ann['point_labels'])
+
+            # ✅ 统一 labels 为 int64，并保证与 coords 长度对齐
+            point_labels = point_labels.reshape(-1).astype(np.int64)
+            point_coords = point_coords.reshape(-1, 2).astype(np.float32)
+            k = min(len(point_coords), len(point_labels))
+            if k > 0:
+                return point_coords[:k], point_labels[:k]
 
         return self.sample_points_from_mask(mask, num_points)
-
-    def get_bbox_prompt(self, ann):
-        """获取bbox提示
-
-        返回：np.ndarray float32, shape [4], COCO (x,y,w,h)
-        """
-        if 'bbox_prompt' in ann:
-            return np.array(ann['bbox_prompt'], dtype=np.float32)
-        return np.array(ann['bbox'], dtype=np.float32)
 
     def sample_points_from_mask(self, mask, num_points=10):
         """从mask中采样正负点
@@ -305,8 +314,8 @@ class SAMDataset(Dataset):
 
         points_yx = np.vstack([pos_points_yx, neg_points_yx])
         labels = np.concatenate([
-            np.ones(num_pos, dtype=np.float32),
-            np.zeros(num_neg, dtype=np.float32),
+            np.ones(num_pos, dtype=np.int64),
+            np.zeros(num_neg, dtype=np.int64),
         ])
 
         # ✅ (y,x) -> (x,y)

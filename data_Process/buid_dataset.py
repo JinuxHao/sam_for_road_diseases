@@ -59,6 +59,7 @@ def build_coco_annotation(image_id, category_id, mask_array, prompts=None):
                 point_labels.append(0)  # 负样本点标签为0
         else: 
             print(f"图像ID {image_id} 没有正样本点，跳过该图像的annotation构建")
+            return None
 
 
         # 打开图片检查一下正、负样本点是否位置正确
@@ -73,7 +74,11 @@ def build_coco_annotation(image_id, category_id, mask_array, prompts=None):
         point_coords = prompts['points']
         point_labels = prompts['labels']
 
-        bboxes = prompts['boxes']
+        bboxes = prompts['bboxes']
+
+        if not bboxes:
+            print(f"图像ID {image_id} 的提示框为空，跳过该图像的annotation构建")
+            return None
 
     annotation = {
     "id": image_id,

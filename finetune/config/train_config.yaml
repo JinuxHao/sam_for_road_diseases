@@ -1,12 +1,12 @@
 # 数据配置
 data:
-  image_dir: "D:\\Download\\CodeSpace\\SAM_Road_diseases\\road_disease_dataset\\images"
+  image_dir: "dataset_with_prompt/images"
   annotations:
-    train: "D:\\Download\\CodeSpace\\SAM_Road_diseases\\road_disease_dataset\\annotations\\train.json"
-    val: "D:\\Download\\CodeSpace\\SAM_Road_diseases\\road_disease_dataset\\annotations\\val.json"
-    test: "D:\\Download\\CodeSpace\\SAM_Road_diseases\\road_disease_dataset\\annotations\\test.json"
+    train: "dataset_with_prompt/annotations/train.json"
+    val: "dataset_with_prompt/annotations/val.json"
+    test: "dataset_with_prompt/annotations/test.json"
   batch_size: 16
-  num_workers: 4
+  num_workers: 10
   image_size: 1024
   
 # 模型配置
@@ -25,21 +25,26 @@ train:
   save_interval: 10 # 每 10 个 epoch 保存一次模型
   log_interval: 5  # 每 5 个记录一次日志
   eval_interval: 1  # 每 1 个 epoch 评估一次
-  checkpoint_dir: "finetune\\runs\\sam_b1\\checkpoints"
-  log_dir: "finetune\\runs\\sam_b1\\logs"
+  checkpoint_dir: "finetune/runs/checkpoints"
+  log_dir: "finetune/runs/logs"
 
 # 优化器
 optimizer:
   type: "AdamW"
+  learning_rate: 1e-5
   weight_decay: 1e-4 # 权重衰减
-  learning_rate: 1e-4 # 学习率
   betas: [0.9, 0.999] # AdamW 的 beta 参数
   
 # 学习率调度器
 scheduler:
-  type: "ReduceLROnPlateau" # 学习率调度器类型：遇到指标不提升时降低学习率
-  factor: 0.1 # 学习率降低的因子
-  monitor: "dice" # 监控的指标
-  mode: "max" # 监控指标的模式，'min' 表示当指标停止下降时降低学习率，'max' 表示当指标停止上升时降低学习率
-  patience: 5 # 多少个 epoch 不提升后降低学习率
+  # type: "ReduceLROnPlateau" # 学习率调度器类型：遇到指标不提升时降低学习率
+  # factor: 0.1 # 学习率降低的因子
+  # monitor: "dice" # 监控的指标
+  # mode: "max" # 监控指标的模式，'min' 表示当指标停止下降时降低学习率，'max' 表示当指标停止上升时降低学习率
+  # patience: 5 # 多少个 epoch 不提升后降低学习率
+  # min_lr: 1e-6 # 最小学习率
+
+  type: "cosine"
   min_lr: 1e-6 # 最小学习率
+  eta_min: 1e-6 
+  

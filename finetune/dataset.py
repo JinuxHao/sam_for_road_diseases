@@ -110,7 +110,7 @@ class SAMDataset(Dataset):
                 ToTensorV2(),
             ]
         else:
-            # ✅ val/test 也必须 Normalize，保证与训练分布一致
+            #  val/test 也必须 Normalize，保证与训练分布一致
             transforms = [
                 A.Resize(self.image_size, self.image_size),
                 A.Normalize(
@@ -169,7 +169,7 @@ class SAMDataset(Dataset):
 
         point_coords, point_labels = self.get_point_prompts(ann, mask)
 
-        # ✅ 只选择一个点进行提示：优先取正点(标签=1)。
+        #  只选择一个点进行提示：优先取正点(标签=1)。
         point_coord = []
         point_label = []
         if len(point_coords) >= 1:
@@ -182,7 +182,7 @@ class SAMDataset(Dataset):
             point_coord = [chosen_xy]
             point_label = [int(point_labels[chosen_index])]
 
-        # ✅ 空提示时提供占位点，label=-1（SAM 语义：ignore）
+        #  空提示时提供占位点，label=-1（SAM 语义：ignore）
         if len(point_coord) == 0:
             h, w = mask.shape
             point_coord = [[float(w / 2.0), float(h / 2.0)]]
@@ -208,7 +208,7 @@ class SAMDataset(Dataset):
         else:
             bbox_coco = np.array(bboxes_out[0], dtype=np.float32)
 
-        # ✅ COCO (x,y,w,h) -> XYXY (x0,y0,x1,y1) for SAM
+        #  COCO (x,y,w,h) -> XYXY (x0,y0,x1,y1) for SAM
         x, y, w, h = bbox_coco.tolist()
         bbox_xyxy = np.array([x, y, x + w, y + h], dtype=np.float32)
 
@@ -216,10 +216,10 @@ class SAMDataset(Dataset):
             'image': transformed_image,
             'mask': transformed_mask,
             'point_coords': transformed_point,
-            # ✅ labels 必须是 int64，且与 point_coords 数量对齐
+            #  labels 必须是 int64，且与 point_coords 数量对齐
             'point_labels': np.asarray(point_label, dtype=np.int64),
             'bbox': bbox_xyxy,
-            # ✅ original_size 显式 int64
+            #  original_size 显式 int64
             'original_size': torch.tensor(original_size, dtype=torch.int64),
             'image_id': torch.tensor(image_info['id'], dtype=torch.int64),
             'annotation_id': torch.tensor(ann['id'], dtype=torch.int64),
@@ -256,7 +256,7 @@ class SAMDataset(Dataset):
         else:
             bbox = np.array(ann['bbox'], dtype=np.float32)
 
-        # ✅ 确保 shape=[4]
+        #  确保 shape=[4]
         bbox = bbox.reshape(-1).astype(np.float32)
         if bbox.size != 4:
             bbox = np.array([0, 0, 1, 1], dtype=np.float32)
@@ -273,7 +273,7 @@ class SAMDataset(Dataset):
             point_coords = np.array(ann['point_coords'], dtype=np.float32)
             point_labels = np.array(ann['point_labels'])
 
-            # ✅ 统一 labels 为 int64，并保证与 coords 长度对齐
+            #  统一 labels 为 int64，并保证与 coords 长度对齐
             point_labels = point_labels.reshape(-1).astype(np.int64)
             point_coords = point_coords.reshape(-1, 2).astype(np.float32)
             k = min(len(point_coords), len(point_labels))
@@ -318,7 +318,7 @@ class SAMDataset(Dataset):
             np.zeros(num_neg, dtype=np.int64),
         ])
 
-        # ✅ (y,x) -> (x,y)
+        #  (y,x) -> (x,y)
         points_xy = points_yx[:, ::-1]
 
         indices = np.random.permutation(len(points_xy))

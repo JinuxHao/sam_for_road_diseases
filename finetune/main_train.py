@@ -19,7 +19,7 @@ from trainer import SAMTrainer  # 导入训练器
 CONFIG_PATH = 'sam_for_road_diseases/finetune/config/train_config.yaml'
 
 
-def create_dataloaders(config, sam_model):
+def create_dataloaders(config,sam_model):
     """创建训练、验证和测试数据加载器"""
     data_config = config['data']
     
@@ -80,7 +80,7 @@ def create_dataloaders(config, sam_model):
         )
     
     print(f"Train: {len(train_dataset)} images")
-    print(f"Val: {len(val_dataset) if val_loader else 0} images") # type: ignore #
+    print(f"Val: {len(val_dataset) if val_loader else 0} images") # type: ignore 
     print(f"Test: {len(test_dataset) if test_loader else 0} images") # type: ignore
     
     return train_loader, val_loader, test_loader
@@ -102,23 +102,20 @@ def load_sam_model(config):
 if __name__ == "__main__":
     # 构造参数
     config=CONFIG_PATH
-    resume=None
-    eval_only=False
-    test_only=False
+    resume = None  # 可以设置为某个检查点路径以恢复训练，例如 'checkpoints/best_checkpoint.pth'
     
-    #主训练和评估流程
     # 加载配置
     with open(config, 'r', encoding='utf-8') as f:
         config = yaml.safe_load(f)
     
     # 加载模型
     sam = load_sam_model(config)
-    
+
     # 创建数据加载器
-    train_loader, val_loader, test_loader = create_dataloaders(config,sam_model = sam)
-    
+    train_loader, val_loader, test_loader = create_dataloaders(config,sam)
+        
     # 创建训练器
-    trainer = SAMTrainer(sam, config)
+    trainer = SAMTrainer(sam, config) # type: ignore
     
     # 恢复检查点
     if resume:
@@ -134,25 +131,6 @@ if __name__ == "__main__":
         print("\n评估测试集...")
         test_loss, test_dice = trainer.test(test_loader)
         print(f"最终测试结果 - Loss: {test_loss:.4f}, Dice: {test_dice:.4f}")
-    
 
-
-    # 仅评估模式
-    elif eval_only:
-        if val_loader: 
-            print("\nEvaluating on validation set...")
-            val_loss, val_dice = trainer.validate(val_loader)
-            print(f"Validation Loss: {val_loss:.4f}, Dice: {val_dice:.4f}")
-        else:
-            print("No validation set provided")
-
-    # 仅测试模式
-    elif test_only:
-        if test_loader:
-            print("\nTesting on test set...")
-            test_loss, test_dice = trainer.test(test_loader)
-            print(f"Test Loss: {test_loss:.4f}, Dice: {test_dice:.4f}")
-        else:
-            print("No test set provided")
     
 

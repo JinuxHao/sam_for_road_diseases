@@ -16,14 +16,14 @@ from segment_anything import sam_model_registry # type: ignore
 from dataset import SAMDataset  # 导入数据集
 from trainer import SAMTrainer  # 导入训练器
 
-CONFIG_PATH = 'sam_for_road_diseases/finetune/config/train_config.yaml'
+CONFIG_PATH = 'finetune/config/train_config.yaml'
 
 
 def create_dataloaders(config,sam_model):
     """创建训练、验证和测试数据加载器"""
     data_config = config['data']
     
-    # 训练集
+    # 加载训练集
     train_dataset = SAMDataset(
         annotation_file=data_config['annotations']['train'],
         image_dir=data_config['image_dir'],
@@ -31,13 +31,13 @@ def create_dataloaders(config,sam_model):
         image_size=data_config['image_size'],
         sam_model=sam_model
     )
-    
+    # 构造训练数据加载器 
     train_loader = DataLoader(
         train_dataset,
         batch_size=data_config['batch_size'],
-        shuffle=True,
-        num_workers=data_config['num_workers'],
-        pin_memory=True,
+        shuffle=True, # 训练时打乱数据
+        num_workers=data_config['num_workers'], # 使用配置中的工作线程数
+        pin_memory=True, # 加速数据传输到GPU
         drop_last=True  # 丢弃不完整的批次
     )
     

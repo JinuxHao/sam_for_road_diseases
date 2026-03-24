@@ -103,7 +103,7 @@ class SAMTrainer:
         self.eval_interval = int(self.config['train']['eval_interval'])
 
         # 动态 pos_weight 上限
-        self.pos_weight_max = float(self.config['loss']['pos_weight_max'])
+        self.pos_weight_max = float(20)
 
         # 优化器/调度器
         self.setup_optimizer()
@@ -176,14 +176,14 @@ class SAMTrainer:
 # Metrics & Loss ：
 # -------------------------
     @staticmethod
-    def Dice_loss(pred_logits: torch.Tensor, target: torch.Tensor, weight_fg: float = 0.9, weight_bg: float = 0.1, smooth: float = 1e-6, type: str = "soft") -> torch.Tensor:
+    def Dice_loss(pred_logits: torch.Tensor, target: torch.Tensor, weight_fg = None, weight_bg = None, smooth: float = 1e-6, type: str = "soft") -> torch.Tensor:
         """计算 Dice Loss，支持 hard 和 soft 两种版本，由 type 参数控制，默认为 soft
         
         Args:
         pred_logits (torch.Tensor): 模型输出的 logits，形状为 [B, 1, H, W]。
         target (torch.Tensor): 目标 mask，形状为 [B, 1, H, W]。
-        weight_fg (float): 前景 Dice 的权重，默认为 0.9。
-        weight_bg (float): 背景 Dice 的权重，默认为 0.1。
+        weight_fg (float): 前景 Dice 的权重，默认为 None。
+        weight_bg (float): 背景 Dice 的权重，默认为 None。
         smooth (float): 平滑项，避免除零，默认为 1e-6。
         type (str): "hard" 或 "soft"，控制使用 hard 二值化还是 soft 概率计算 Dice Loss，默认为 "soft"。
         """
@@ -210,17 +210,20 @@ class SAMTrainer:
             return torch.tensor(1.0, device=pred_logits.device)
         
         # 引入权重，计算前景和背景的 Dice Loss
-        w_sum = float(weight_fg + weight_bg) if (weight_fg + weight_bg) > 0 else 1.0 # 计算权重总和，避免除零
+        # w_sum = float(weight_fg + weight_bg) if (weight_fg + weight_bg) > 0 else 1.0 # 计算权重总和，避免除零
         
-        inter_fg = (pred_flat * target_flat).sum() # 前景交集
-        inter_bg = ((1 - pred_flat) * (1 - target_flat)).sum() # 背景交集
-        denom_fg = pred_flat.sum() + target_flat.sum() # 前景并集（使用概率值而不是二值化结果）
-        denom_bg = (1 - pred_flat).sum() + (1 - target_flat).sum() # 背景并集
+        # inter_fg = (pred_flat * target_flat).sum() # 前景交集
+        # inter_bg = ((1 - pred_flat) * (1 - target_flat)).sum() # 背景交集
+        # denom_fg = pred_flat.sum() + target_flat.sum() # 前景并集（使用概率值而不是二值化结果）
+        # denom_bg = (1 - pred_flat).sum() + (1 - target_flat).sum() # 背景并集
 
-        dice_fg = (2.0 * inter_fg + smooth) / (denom_fg + smooth) # 前景 Dice 系数
-        dice_bg = (2.0 * inter_bg + smooth) / (denom_bg + smooth) # 背景 Dice 系数
+        # dice_fg = (2.0 * inter_fg + smooth) / (denom_fg + smooth) # 前景 Dice 系数
+        # dice_bg = (2.0 * inter_bg + smooth) / (denom_bg + smooth) # 背景 Dice 系数
 
-        score = (weight_fg * dice_fg + weight_bg * dice_bg) / w_sum # 加权平均得到总的 Dice 系数
+        inter = (pred_flat * target_flat).sum() # 交集
+        union = pred_flat.sum() + target_flat.sum() # 并集（使用概率值而不是二值化结果）
+
+        score = (2.0 * inter + smooth) / (union + smooth) # 计算得到总的 Dice 系数
 
         loss = 1.0 - score # Dice Loss 定义为 1 - Dice 系数
         return loss
@@ -295,14 +298,14 @@ class SAMTrainer:
 
 
     def total_loss(self, logits: torch.Tensor, target: torch.Tensor) -> torch.Tensor:
-        dice_w, bce_w, focal_w, iou_w = 0.45, 0.30, 0.15, 0.10
+        dice_w, bce_w, focal_w, iou_w = 0.45, 0.30, 0.15, 0.10 # 各损失的权重，可以根据需要调整
 
         dl = self.Dice_loss(logits, target, type="soft")
         bl = self.BCE_loss(logits, target)
         fl = self.focal_loss(logits, target)
         il = self.iou_loss(logits, target)
 
-        loss = dl + bl + fl + il
+        loss = dl * dice_w + bl * bce_w + fl * focal_w + il * iou_w
         return loss
 
 # -------------------------
@@ -370,12 +373,18 @@ class SAMTrainer:
         )
 
         # 由于 SAM 的输出通常是 1/4 分辨率的 mask，我们需要将其插值回与 gt_mask 相同的分辨率，以便计算损失和指标
-        logits = F.interpolate(
+        # logits = F.interpolate(
+        #     low_res_masks,
+        #     size=gt_mask.shape[-2:],
+        #     mode='bilinear',
+        #     align_corners=False,
+        # )
+        logits = self.model.postprocess_masks( #type: ignore
             low_res_masks,
-            size=gt_mask.shape[-2:],
-            mode='bilinear',
-            align_corners=False,
+            input_size=(1024, 1024),
+            original_size=tuple(batch['original_size'][0].numpy())
         )
+        print("logits_min：", logits.min().item(), "logits_max：", logits.max().item())
 
         return logits, gt_mask
 

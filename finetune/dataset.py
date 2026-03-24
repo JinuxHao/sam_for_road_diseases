@@ -92,22 +92,23 @@ class SAMDataset(Dataset):
         - 图像 normalize 使用 SAM 的 pixel_mean/std（0-255域），与 SAM 官方 preprocess 对齐
         """
         if self.split == 'train':
+            # 对于训练集，使用多样的数据增强来提升模型的泛化能力
             transforms = [
-                A.Resize(self.image_size, self.image_size),
-                A.HorizontalFlip(p=0.5),
-                A.VerticalFlip(p=0.5),
-                A.RandomRotate90(p=0.5),
+                A.Resize(self.image_size, self.image_size), # 训练时统一 resize，验证/测试保持原始尺寸（后续在 trainer 中处理）
+                A.HorizontalFlip(p=0.5), # 训练时随机水平翻转
+                A.VerticalFlip(p=0.5), # 训练时随机垂直翻转
+                A.RandomRotate90(p=0.5), # 训练时随机旋转90度
                 A.RandomBrightnessContrast(
                     p=0.2,
                     brightness_limit=0.1,
                     contrast_limit=0.1,
-                ),
+                ), # 训练时随机调整亮度和对比度
                 A.Normalize(
                     mean=self.pixel_mean,
                     std=self.pixel_std,
                     max_pixel_value=255.0,
-                ),
-                ToTensorV2(),
+                ), # 训练时归一化，验证/测试也必须 Normalize，保证与训练分布一致
+                ToTensorV2(), # 训练时转换为 Tensor，验证/测试也必须转换为 Tensor，保证与训练分布一致
             ]
         else:
             #  val/test 也必须 Normalize，保证与训练分布一致
@@ -121,6 +122,7 @@ class SAMDataset(Dataset):
                 ToTensorV2(),
             ]
 
+        # Albumentations 的 bbox_params 和 keypoint_params 定义
         bbox_params = A.BboxParams(
             format='coco',
             min_area=1,
@@ -132,6 +134,7 @@ class SAMDataset(Dataset):
             remove_invisible=False,
         )
 
+        # 返回数据增强组合
         return A.Compose(
             transforms=transforms,
             bbox_params=bbox_params,
@@ -323,3 +326,41 @@ class SAMDataset(Dataset):
 
         indices = np.random.permutation(len(points_xy))
         return points_xy[indices], labels[indices]
+    
+
+if __name__ == "__main__":
+    #  简单测试数据集类，查看bbox和点提示是否正确加载和增强
+    import matplotlib.pyplot as plt
+    from matplotlib.patches import Rectangle
+
+    dataset = SAMDataset(
+        annotation_file="D:/Download/CodeSpace/SAM_Road_diseases/dataset_with_prompt/annotations/test.json",
+        image_dir="D:/Download/CodeSpace/SAM_Road_diseases/dataset_with_prompt/images",
+        split='test',
+        image_size=1024,
+    )
+
+    sample = dataset[0]
+    image = sample['image']
+    mask = sample['mask']
+    image = image.permute(1, 2, 0).cpu().numpy() # [H,W,3]
+    mask = mask.squeeze(0).cpu().numpy() # [H,W]
+
+    point_labels = sample['point_labels']
+    bbox = sample['bbox']
+    # 
+
+    # 可视化一个样本
+    plt.figure(figsize=(10, 10))
+
+    plt.imshow(sample['image'].permute(1, 2, 0).cpu().numpy())
+    plt.imshow(sample['mask'].cpu().numpy(), alpha=0.5)
+
+    # 可视化点提示
+    plt.scatter(sample['point_coords'][:, 0].cpu().numpy(), sample['point_coords'][:, 1].cpu().numpy(), c=sample['point_labels'].cpu().numpy(), cmap='jet', alpha=0.5)
+
+    # 可视化 bbox
+    plt.imshow(sample['image'].permute(1, 2, 0).cpu().numpy())
+    plt.gca().add_patch(Rectangle((sample['bbox'][0], sample['bbox'][1]), sample['bbox'][2], sample['bbox'][3], fill=False, color='red', linewidth=2))
+    
+    plt.show()

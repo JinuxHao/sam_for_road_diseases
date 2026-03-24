@@ -1,10 +1,10 @@
 # 数据配置
 data:
-  image_dir: "dataset_with_prompt/images"
+  image_dir: "D:\\Download\\CodeSpace\\SAM_Road_diseases\\dataset_with_prompt"
   annotations:
-    train: "dataset_with_prompt/annotations/train.json"
-    val: "dataset_with_prompt/annotations/val.json"
-    test: "dataset_with_prompt/annotations/test.json"
+    train: "D:\\Download\\CodeSpace\\SAM_Road_diseases\\dataset_with_prompt\\annotations\\train.json"
+    val: "D:\\Download\\CodeSpace\\SAM_Road_diseases\\dataset_with_prompt\\annotations\\val.json"
+    test: "D:\\Download\\CodeSpace\\SAM_Road_diseases\\dataset_with_prompt\\annotations\\test.json"
   batch_size: 16
   num_workers: 10
   image_size: 1024
@@ -47,4 +47,4 @@ scheduler:
   type: "cosine"
   min_lr: 1e-6 # 最小学习率
   eta_min: 1e-6 
-  
+  last_epoch: -1 # 从头开始训练

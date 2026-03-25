@@ -208,27 +208,25 @@ class SAMTrainer:
             print(f"Epoch {epoch + 1}/{num_epochs}")
             print(f"{'=' * 50}")
 
-            # 训练一个epoch，返回平均损失和硬 Dice 分数
-            train_loss, train_dice_hard = self.train_epoch(train_loader)
+            # 训练一个epoch，返回平均损失
+            train_loss = self.train_epoch(train_loader)
 
-            val_loss, val_dice = 0.0, 0.0 #初始化评价参数
+            val_loss = 0.0
             if val_loader and (epoch + 1) % self.eval_interval == 0:
-                val_loss, val_dice = self.validate(val_loader)
+                val_loss = self.validate(val_loader)
 
             if self.scheduler is not None:
                 self.scheduler.step()
 
             self.writer.add_scalar('epoch/train_loss', train_loss, epoch)
-            self.writer.add_scalar('epoch/train_dice_hard', train_dice_hard, epoch)
 
             if val_loader and (epoch + 1) % self.eval_interval == 0:
                 self.writer.add_scalar('epoch/val_loss', val_loss, epoch)
-                self.writer.add_scalar('epoch/val_dice_hard', val_dice, epoch)
 
             print('\nEpoch Summary:')
-            print(f'Train Loss: {train_loss:.4f}, Train Dice(Hard): {train_dice_hard:.4f}')
+            print(f'Train Loss: {train_loss:.4f}')
             if val_loader and (epoch + 1) % self.eval_interval == 0:
-                print(f'Val Loss: {val_loss:.4f}, Val Dice(Hard): {val_dice:.4f}')
+                print(f'Val Loss: {val_loss:.4f}')
 
             # 定期保存
             if (epoch + 1) % int(self.config['train']['save_interval']) == 0:
@@ -247,54 +245,54 @@ class SAMTrainer:
     # -------------------------
     # Metrics & Loss ：
     # -------------------------
-    @staticmethod
-    def Dice_loss(
-        pred_logits: torch.Tensor,
-        target: torch.Tensor,
-        weight_fg=None,
-        weight_bg=None,
-        smooth: float = 1e-6,
-        type: str = "soft",
-    ) -> torch.Tensor:
-        """计算 Dice Loss，支持 hard 和 soft 两种版本，由 type 参数控制，默认为 soft
+    # @staticmethod
+    # def Dice_loss(
+    #     pred_logits: torch.Tensor,
+    #     target: torch.Tensor,
+    #     weight_fg=None,
+    #     weight_bg=None,
+    #     smooth: float = 1e-6,
+    #     type: str = "soft",
+    # ) -> torch.Tensor:
+    #     """计算 Dice Loss，支持 hard 和 soft 两种版本，由 type 参数控制，默认为 soft
         
-        Args:
-        pred_logits (torch.Tensor): 模型输出的 logits，形状为 [B, 1, H, W]。
-        target (torch.Tensor): 目标 mask，形状为 [B, 1, H, W]。
-        weight_fg (float): 前景 Dice 的权重，默认为 None。
-        weight_bg (float): 背景 Dice 的权重，默认为 None。
-        smooth (float): 平滑项，避免除零，默认为 1e-6。
-        type (str): "hard" 或 "soft"，控制使用 hard 二值化还是 soft 概率计算 Dice Loss，默认为 "soft"。
-        """
+    #     Args:
+    #     pred_logits (torch.Tensor): 模型输出的 logits，形状为 [B, 1, H, W]。
+    #     target (torch.Tensor): 目标 mask，形状为 [B, 1, H, W]。
+    #     weight_fg (float): 前景 Dice 的权重，默认为 None。
+    #     weight_bg (float): 背景 Dice 的权重，默认为 None。
+    #     smooth (float): 平滑项，避免除零，默认为 1e-6。
+    #     type (str): "hard" 或 "soft"，控制使用 hard 二值化还是 soft 概率计算 Dice Loss，默认为 "soft"。
+    #     """
 
-        # 处理预测输入
-        pred = torch.sigmoid(pred_logits) # 将 logits 转换为概率
-        # 根据 type 选择 hard 或 soft 版本
-        pred_bin = None
-        if type == "hard":
-            # hard 版本：二值化预测，大于 0.5 的像素视为前景，<0.5 的视为背景
-            pred_bin = (pred > 0.5).float() 
-        else:
-            # soft 版本：直接使用概率值，不进行二值化
-            pred_bin = pred
-        pred_flat = pred_bin.contiguous().view(-1) # 展平预测结果以计算指标
+    #     # 处理预测输入
+    #     pred = torch.sigmoid(pred_logits) # 将 logits 转换为概率
+    #     # 根据 type 选择 hard 或 soft 版本
+    #     pred_bin = None
+    #     if type == "hard":
+    #         # hard 版本：二值化预测，大于 0.5 的像素视为前景，<0.5 的视为背景
+    #         pred_bin = (pred > 0.5).float() 
+    #     else:
+    #         # soft 版本：直接使用概率值，不进行二值化
+    #         pred_bin = pred
+    #     pred_flat = pred_bin.contiguous().view(-1) # 展平预测结果以计算指标
 
-        # 处理目标输入
-        target = target.float() # 将目标 mask 转换为 float，确保与预测概率的类型一致
-        target_flat = target.contiguous().view(-1) # 展平目标结果以计算指标
+    #     # 处理目标输入
+    #     target = target.float() # 将目标 mask 转换为 float，确保与预测概率的类型一致
+    #     target_flat = target.contiguous().view(-1) # 展平目标结果以计算指标
 
-        if target_flat.sum() == 0: 
-            # 如果目标 mask 中没有前景像素，直接返回 Dice=1.0，表示完美匹配（因为预测也没有前景）
-            print("预测和目标都没有前景像素，Dice=1.0")
-            return torch.tensor(1.0, device=pred_logits.device)
+    #     if target_flat.sum() == 0: 
+    #         # 如果目标 mask 中没有前景像素，直接返回 Dice=1.0，表示完美匹配（因为预测也没有前景）
+    #         print("预测和目标都没有前景像素，Dice=1.0")
+    #         return torch.tensor(1.0, device=pred_logits.device)
         
-        inter = (pred_flat * target_flat).sum() # 交集
-        union = pred_flat.sum() + target_flat.sum() # 并集（使用概率值而不是二值化结果）
+    #     inter = (pred_flat * target_flat).sum() # 交集
+    #     union = pred_flat.sum() + target_flat.sum() # 并集（使用概率值而不是二值化结果）
 
-        score = (2.0 * inter + smooth) / (union + smooth) # 计算得到总的 Dice 系数
+    #     score = (2.0 * inter + smooth) / (union + smooth) # 计算得到总的 Dice 系数
 
-        loss = 1.0 - score # Dice Loss 定义为 1 - Dice 系数
-        return loss
+    #     loss = 1.0 - score # Dice Loss 定义为 1 - Dice 系数
+    #     return loss
 
 
     @staticmethod
@@ -526,12 +524,12 @@ class SAMTrainer:
     # -------------------------
     # Train / Val / Test
     # -------------------------
-    def train_epoch(self, train_loader) -> Tuple[float, float]:
+    def train_epoch(self, train_loader) -> float:
         # self.model.train()
         # self.refine_head.train()
 
         total_loss = 0.0
-        total_dice_hard = 0.0
+        # total_dice_hard = 0.0
 
         pbar = tqdm(train_loader, desc=f"Epoch {self.current_epoch + 1}")
         for batch_idx, batch in enumerate(pbar):
@@ -543,18 +541,18 @@ class SAMTrainer:
             loss.backward()
             self.optimizer.step()
 
-            with torch.no_grad():
-                # 训练过程中计算 hard Dice 以监控指标（不参与反向传播）
-                dice_loss_hard = self.Dice_loss(logits, gt_mask, type="hard")
-                dice_score_hard = 1.0 - dice_loss_hard
+            # with torch.no_grad():
+            #     # 训练过程中计算 hard Dice 以监控指标（不参与反向传播）
+            #     dice_loss_hard = self.Dice_loss(logits, gt_mask, type="hard")
+            #     dice_score_hard = 1.0 - dice_loss_hard
 
             total_loss += float(loss.item())
-            total_dice_hard += float(dice_score_hard.item())
+            # total_dice_hard += float(dice_score_hard.item())
 
             # 实时更新进度条显示当前 batch 的 loss、dice_hard 和 lr，方便监控训练过程
             pbar.set_postfix(ordered_dict={
                 'loss': float(loss.item()),
-                'dice_hard': float(dice_score_hard.item()),
+                # 'dice_hard': float(dice_score_hard.item()),
                 'lr': self.optimizer.param_groups[0]['lr'],
             })
 
@@ -562,15 +560,15 @@ class SAMTrainer:
             if batch_idx % int(self.config['train']['log_interval']) == 0:
                 step = self.current_epoch * len(train_loader) + batch_idx
                 self.writer.add_scalar('train/loss', float(loss.item()), step)
-                self.writer.add_scalar('train/dice_hard', float(dice_score_hard.item()), step)
+                # self.writer.add_scalar('train/dice_hard', float(dice_score_hard.item()), step)
 
         n = max(1, len(train_loader)) # 计算有效的 batch 数
         avg_loss = total_loss / n
-        avg_dice_hard = total_dice_hard / n
-        return avg_loss, avg_dice_hard
+        # avg_dice_hard = total_dice_hard / n
+        return avg_loss
 
     @torch.no_grad()
-    def validate(self, val_loader) -> Tuple[float, float]:
+    def validate(self, val_loader) -> float:
         self.model.eval()
         self.refine_head.eval()
 
@@ -582,21 +580,21 @@ class SAMTrainer:
             logits, gt_mask = self._forward_batch(batch)
 
             loss = self.criterion(logits, gt_mask)
-            dice_hard = 1 - self.Dice_loss(logits, gt_mask, type="hard")
+            # dice_hard = 1 - self.Dice_loss(logits, gt_mask, type="hard")
 
             total_loss += float(loss.item())
-            total_dice_hard += float(dice_hard.item())
+            # total_dice_hard += float(dice_hard.item())
 
             pbar.set_postfix({
                 'val_loss': float(loss.item()),
-                'val_dice_hard': float(dice_hard.item()),
+                # 'val_dice_hard': float(dice_hard.item()),
             })
 
         n = max(1, len(val_loader))
-        return total_loss / n, total_dice_hard / n
+        return total_loss / n
 
     @torch.no_grad()
-    def test(self, test_loader) -> Tuple[float, float]:
+    def test(self, test_loader) -> float:
         self.model.eval()
         self.refine_head.eval()
 
@@ -609,14 +607,14 @@ class SAMTrainer:
             logits, gt_mask = self._forward_batch(batch)
 
             loss = self.criterion(logits, gt_mask)
-            dice_hard = 1 - self.Dice_loss(logits, gt_mask, type="hard")
+            # dice_hard = 1 - self.Dice_loss(logits, gt_mask, type="hard")
 
             total_loss += float(loss.item())
-            total_dice_hard += float(dice_hard.item())
+            # total_dice_hard += float(dice_hard.item())
 
             pbar.set_postfix({
                 'test_loss': float(loss.item()),
-                'test_dice_hard': float(dice_hard.item()),
+                # 'test_dice_hard': float(dice_hard.item()),
             })
 
             try:
@@ -629,7 +627,7 @@ class SAMTrainer:
                 'image_id': image_id,
                 'annotation_id': ann_id,
                 'loss': float(loss.item()),
-                'dice_hard': float(dice_hard.item()),
+                # 'dice_hard': float(dice_hard.item()),
             })
 
         n = max(1, len(test_loader))
@@ -655,4 +653,4 @@ class SAMTrainer:
         print(f'Average Dice(FG): {avg_dice:.4f}')
         print(f'Results saved to {results_file}')
 
-        return avg_loss, avg_dice
+        return avg_loss

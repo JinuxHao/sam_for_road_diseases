@@ -129,8 +129,8 @@ if __name__ == "__main__":
     # 训练完成后在测试集上评估
     if test_loader:
         print("\n评估测试集...")
-        test_loss, test_dice = trainer.test(test_loader)
-        print(f"最终测试结果 - Loss: {test_loss:.4f}, Dice: {test_dice:.4f}")
+        test_loss = trainer.test(test_loader)
+        print(f"最终测试结果 - Loss: {test_loss:.4f}")
 
     
 

@@ -17,7 +17,7 @@ from PyQt6.QtCore import (
 # =============================================================================
 # 路径与参数设置
 SAM_PATH = "segment_anything"
-CHECKPOINTS_PATH = "finetune\\runs\\sam_b1\\checkpoints\\best_model.pth"
+CHECKPOINTS_PATH = "finetune\\runs\\sam_b1\\checkpoints\\best_3_24.pth"
 MODEL_TYPE = "vit_b"
 # =============================================================================
 
@@ -35,8 +35,24 @@ class DiseaseDetectionModel:
         
         self.model_type = model_type
         self.device = torch.device('cuda' if torch.cuda.is_available() else 'cpu')
-        # 加载权重并映射
-        self.sam = sam_model_registry[model_type](checkpoint=sam_checkpoint) 
+
+        # 先构建 SAM 结构：sam_model_registry 的 checkpoint 参数只接受“路径字符串”
+        # 这里优先使用 UI 顶部配置的基础权重（vit_model/*.pth）；若没有则退化为 sam_checkpoint
+        base_ckpt = os.path.join(PROJECT_ROOT, 'finetune', 'vit_model', 'sam_vit_b_01ec64.pth')
+        if not os.path.exists(base_ckpt):
+            base_ckpt = sam_checkpoint
+
+        self.sam = sam_model_registry[model_type](checkpoint=base_ckpt)
+
+        # 再加载微调权重（支持两种格式：完整 checkpoint dict / 纯 state_dict）
+        ckpt_obj = torch.load(sam_checkpoint, map_location='cpu')
+        if isinstance(ckpt_obj, dict) and 'model_state_dict' in ckpt_obj:
+            state = ckpt_obj['model_state_dict']
+        else:
+            state = ckpt_obj
+
+        self.sam.load_state_dict(state)
+
         self.sam.to(self.device)
         self.predictor = SamPredictor(self.sam)
 

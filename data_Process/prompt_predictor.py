@@ -368,7 +368,7 @@ if __name__ == "__main__":
     IMAGE_PATH = "D:/Download/CodeSpace/SAM_Road_diseases/source/essence_data/AEL/images/AEL_0001.jpg"
     MASK_PATH = "D:/Download/CodeSpace/SAM_Road_diseases/source/essence_data/AEL/masks/AEL_0001.png"
 
-    CHECKPOINTS_PATH = "finetune/vit_model/sam_vit_b_01ec64.pth"
+    CHECKPOINTS_PATH = "D:/Download/CodeSpace/GitFiles/sam_for_road_diseases/finetune/runs/sam_b1/checkpoints/best_model2.pth"
 
     sam_model = sam_model_registry["vit_b"](checkpoint=CHECKPOINTS_PATH)  
     sam_predictor = SamPredictor(sam_model)

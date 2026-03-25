@@ -13,8 +13,8 @@ sys.path.insert(1, segment_anything_dir)
 
 from segment_anything import sam_model_registry # type: ignore
 
-from dataset import SAMDataset  # 导入数据集
-from trainer import SAMTrainer  # 导入训练器
+from Dataset import SAMDataset  # 导入数据集
+from Trainer import SAMTrainer  # 导入训练器
 
 CONFIG_PATH = 'finetune/config/train_config.yaml'
 

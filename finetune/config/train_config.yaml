@@ -28,6 +28,14 @@ train:
   checkpoint_dir: "finetune/runs/checkpoints"
   log_dir: "finetune/runs/logs"
 
+# 损失配置
+loss:
+  edge_loss_weight: 0.2   # 总边界损失权重；设为 0 关闭
+  edge_boost: 3.0         # 边界加权 BCE 的边界增强系数
+  sobel_l1_weight: 1.0    # Sobel/L1 边界对齐项权重
+  pos_weight_max: 20.0    # 动态 BCE pos_weight 上限
+
+
 # 优化器
 optimizer:
   type: "AdamW"
@@ -48,3 +56,4 @@ scheduler:
   min_lr: 1e-6 # 最小学习率
   eta_min: 1e-6 
   last_epoch: -1 # 从头开始训练
+

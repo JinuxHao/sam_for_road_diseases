@@ -71,14 +71,16 @@ class _SAMLikeModel(Protocol):
 
 # 训练器类
 class SAMTrainer:
-    def __init__(self, model: _SAMLikeModel, config: Dict[str, Any]):
+    def __init__(self, sam_model: _SAMLikeModel, refine_head: RefineHead, config: Dict[str, Any]):
         """初始化训练器。
 
         Args:
-            model: SAM 模型（需包含 image_encoder / prompt_encoder / mask_decoder）
+            sam_model: SAM 模型（需包含 image_encoder / prompt_encoder / mask_decoder）
+            refine_head: RefineHead 模型（输入 low-res mask + image embedding，输出 1024x1024 mask）
             config: 训练配置字典（从 yaml 读入后的 dict）
         """
-        self.model: _SAMLikeModel = model
+        self.model: _SAMLikeModel = sam_model
+        self.refine_head = refine_head
         self.config = config
 
         self.device = torch.device('cuda' if torch.cuda.is_available() else 'cpu')

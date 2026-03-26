@@ -2,6 +2,7 @@
 from torch.utils.data import DataLoader
 import yaml
 import os
+import torch
 import sys
 # 将项目根目录添加到路径
 current_dir = os.path.dirname(os.path.abspath(__file__))
@@ -15,9 +16,9 @@ from segment_anything import sam_model_registry # type: ignore
 
 from Dataset import SAMDataset  # 导入数据集
 from Trainer import SAMTrainer  # 导入训练器
+from ReifineHead import RefineHead  # 导入 RefineHead 模型
 
-CONFIG_PATH = 'finetune/config/train_config.yaml'
-
+CONFIG_PATH = 'sam_for_road_diseases/finetune/config/train_config.yaml'
 
 def create_dataloaders(config,sam_model):
     """创建训练、验证和测试数据加载器"""
@@ -86,17 +87,30 @@ def create_dataloaders(config,sam_model):
     return train_loader, val_loader, test_loader
 
 
-def load_sam_model(config):
-    """加载SAM模型"""
+def load_model(config):
+    """根据配置加载 SAM、RefineHead 模型"""
     model_config = config['model']
-    checkpoint_path = model_config['checkpoint']
-    model_type = model_config['model_type']
-        
-    # 加载模型
-    sam = sam_model_registry[model_type](checkpoint=checkpoint_path)
-    print(f"Loaded SAM {model_type} from {checkpoint_path}")
-    
-    return sam
+    checkpoint = torch.load(model_config['checkpoint'], map_location=torch.device('cuda') if torch.cuda.is_available() else torch.device('cpu'))
+
+
+    sam_model = sam_model_registry['vit_b'](checkpoint='sam_for_road_diseases/finetune/vit_model/sam_vit_b_01ec64.pth')  
+    # 旧格式：直接是 state_dict
+    if isinstance(checkpoint, dict) and 'model_state_dict' not in checkpoint:
+        sam_model.load_state_dict(checkpoint, strict=False)
+        # 生成新的无权重的 refine head
+        refine_head = RefineHead()
+        print(f'Loaded legacy checkpoint weights from: {model_config["checkpoint"]}')
+        return sam_model, refine_head
+
+    # 新格式：包含 model_state_dict、optimizer_state_dict、scheduler_state_dict、epoch、dice_hard、loss 等信息
+    sam_model.load_state_dict(checkpoint['model_state_dict'], strict=False)
+
+    # refine head（旧 ckpt 可能没有）
+    refine_head = RefineHead()  
+    if isinstance(checkpoint, dict) and checkpoint['refine_head_state_dict'] is not None:
+        refine_head.load_state_dict(checkpoint['refine_head_state_dict'], strict=False)
+
+    return sam_model, refine_head
 
 
 if __name__ == "__main__":
@@ -109,13 +123,15 @@ if __name__ == "__main__":
         config = yaml.safe_load(f)
     
     # 加载模型
-    sam = load_sam_model(config)
+    sam, refine_head = load_model(config)
+    if sam is None or refine_head is None:
+        raise ValueError("Failed to load the SAM model. Please check the checkpoint path and configuration.")
 
     # 创建数据加载器
     train_loader, val_loader, test_loader = create_dataloaders(config,sam)
         
     # 创建训练器
-    trainer = SAMTrainer(sam, config) # type: ignore
+    trainer = SAMTrainer(sam, refine_head, config) 
     
     # 恢复检查点
     if resume:

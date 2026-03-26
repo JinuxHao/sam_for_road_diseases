@@ -16,7 +16,7 @@ sys.path.insert(0, project_root) # 添加项目根目录到系统路径
 segment_anything_dir = os.path.join(project_root, 'segment_anything')
 sys.path.insert(1, segment_anything_dir)
 
-from segment_anything import sam_model_registry, SamPredictor 
+from segment_anything import sam_model_registry, SamPredictor # type: ignore
 from Dataset import SAMDataset
 from ReifineHead import RefineHead
 

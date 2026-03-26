@@ -16,8 +16,9 @@ sys.path.insert(0, project_root) # 添加项目根目录到系统路径
 segment_anything_dir = os.path.join(project_root, 'segment_anything')
 sys.path.insert(1, segment_anything_dir)
 
-from segment_anything import sam_model_registry, SamPredictor # type: ignore
-from dataset import SAMDataset
+from segment_anything import sam_model_registry, SamPredictor 
+from Dataset import SAMDataset
+from ReifineHead import RefineHead
 
 # 构建数据加载器
 def create_dataloader(config,sam_model):
@@ -42,17 +43,28 @@ def create_dataloader(config,sam_model):
 
     return test_loader
 
-def load_sam_model(config):
+def load_model(config):
     """加载SAM模型"""
     model_config = config['model']
     checkpoint_path = model_config['checkpoint']
+    checkpoint = torch.load(checkpoint_path)
     model_type = model_config['model_type']
+    refine_head_dict = None
         
     # 加载模型
-    sam = sam_model_registry[model_type](checkpoint=checkpoint_path)
-    print(f"Loaded SAM {model_type} from {checkpoint_path}")
+    basic_path = "sam_for_road_diseases/finetune/vit_model/sam_vit_b_01ec64.pth"
+    sam_model = sam_model_registry[model_type](basic_path) # 先加载基本模型
     
-    return sam
+    if isinstance(checkpoint, dict) and 'model_state_dict' not in checkpoint:
+        sam_model.load_state_dict(checkpoint)
+    else:
+        sam_model.load_state_dict(checkpoint['model_state_dict'], strict=False)
+        refine_head_dict = checkpoint['refine_head_state_dict'] if 'refine_head_state_dict' in checkpoint else None
+        
+
+    print(f"Loaded SAM {model_type} from {checkpoint_path}")
+
+    return sam_model, refine_head_dict
 
 
 # 各个指标计算函数
@@ -60,14 +72,8 @@ def iou_score(pred_mask, true_mask):
     """计算IoU指标"""
     intersection = np.logical_and(pred_mask, true_mask).sum()
     union = np.logical_or(pred_mask, true_mask).sum()
-    return intersection / union if union > 0 else 1.0
-    
-
-def dice_coefficient(pred_mask, true_mask):
-    """计算Dice系数"""
-    intersection = np.logical_and(pred_mask, true_mask).sum()
-    return 2 * intersection / (pred_mask.sum() + true_mask.sum()) if (pred_mask.sum() + true_mask.sum()) > 0 else 1.0
-
+    iou = intersection / union if union > 0 else 1.0
+    return iou
 
 
 def _sanitize_prompts(batch, device):
@@ -115,28 +121,6 @@ def _sanitize_prompts(batch, device):
     return points, boxes
 
 
-def _sam_predict_logits(sam_model, images, batch, device):
-    """使用 SAM 三段式前向得到 logits（对齐到 GT 尺寸之前）。"""
-    points, boxes = _sanitize_prompts(batch, device)
-
-    image_embeddings = sam_model.image_encoder(images)
-    sparse_embeddings, dense_embeddings = sam_model.prompt_encoder(
-        points=points,
-        boxes=boxes,
-        masks=None,
-    )
-
-    low_res_masks, _ = sam_model.mask_decoder(
-        image_embeddings=image_embeddings,
-        image_pe=sam_model.prompt_encoder.get_dense_pe(),
-        sparse_prompt_embeddings=sparse_embeddings,
-        dense_prompt_embeddings=dense_embeddings,
-        multimask_output=False,
-    )
-
-    return low_res_masks
-
-
 def _to_numpy_mask(x: torch.Tensor, thr: float = 0.5) -> np.ndarray:
     """logits/prob -> binary mask numpy bool"""
     if x.dtype.is_floating_point:
@@ -169,13 +153,16 @@ def _denormalize_sam_image(image_chw: torch.Tensor, sam_model) -> np.ndarray:
     return img_hwc
 
 
-def evaluate_model(sam_model, test_loader, device, thr: float = 0.5, visualize_index: int = 0):
+def evaluate_model(sam_model, refine_head_dict, test_loader, device, thr: float = 0.5, visualize_index: int = 0):
     """评估模型在测试集上的性能，并可视化一张样本。"""
     sam_model.to(device)
     sam_model.eval()
 
+    refine_head = RefineHead().to(device)
+    refine_head.load_state_dict(refine_head_dict)
+    refine_head.eval()
+
     iou_scores = []
-    dice_scores = []
 
     vis_pack = None  # (img_hwc, gt_np, pred_np)
 
@@ -185,88 +172,113 @@ def evaluate_model(sam_model, test_loader, device, thr: float = 0.5, visualize_i
             images = batch['image'].to(device)  # [B,3,1024,1024]
             gt_mask = batch['mask'].to(device)  # [B,1,1024,1024]
 
-            low_res_masks = _sam_predict_logits(sam_model, images, batch, device)
+            points, boxes = _sanitize_prompts(batch, device)
 
-            # ✅ 评估统一在 1024x1024 空间：插值到 GT 尺寸
-            logits = F.interpolate(
-                low_res_masks,
-                size=gt_mask.shape[-2:],
-                mode='bilinear',
-                align_corners=False,
+            image_embeddings = sam_model.image_encoder(images)
+            sparse_embeddings, dense_embeddings = sam_model.prompt_encoder(
+                points=points,
+                boxes=boxes,
+                masks=None,
             )
+
+            low_res_masks, _ = sam_model.mask_decoder(
+                image_embeddings=image_embeddings,
+                image_pe=sam_model.prompt_encoder.get_dense_pe(),
+                sparse_prompt_embeddings=sparse_embeddings,
+                dense_prompt_embeddings=dense_embeddings,
+                multimask_output=False,
+            )
+
+
+            logits = refine_head(low_res_masks,image_embeddings)
 
             pred_np = _to_numpy_mask(logits, thr=thr)[0, 0]
             gt_np = _to_numpy_mask(gt_mask, thr=0.5)[0, 0]
 
             iou = iou_score(pred_np, gt_np)
-            dice = dice_coefficient(pred_np, gt_np)
             iou_scores.append(iou)
-            dice_scores.append(dice)
 
             pbar.set_postfix({
                 'iou': float(iou),
-                'dice': float(dice),
             })
+        pbar.update()
 
-            if vis_pack is None and idx == visualize_index:
-                img_hwc = _denormalize_sam_image(images[0], sam_model)
-                vis_pack = (img_hwc, gt_np, pred_np)
-
+    # 获得最终的平均 IoU 分数
     mean_iou = float(np.mean(iou_scores)) if len(iou_scores) else 0.0
-    mean_dice = float(np.mean(dice_scores)) if len(dice_scores) else 0.0
-    print(f"Mean IoU: {mean_iou:.6f}, Mean Dice(FG hard): {mean_dice:.6f}")
+    return mean_iou
 
-    if vis_pack is not None:
-        img_hwc, gt_np, pred_np = vis_pack
+    #         if vis_pack is None and idx == visualize_index:
+    #             img_hwc = _denormalize_sam_image(images[0], sam_model)
+    #             vis_pack = (img_hwc, gt_np, pred_np)
 
-        plt.figure(figsize=(14, 4))
+    # mean_iou = float(np.mean(iou_scores)) if len(iou_scores) else 0.0
+    # print(f"Mean IoU: {mean_iou:.6f}")
 
-        plt.subplot(1, 4, 1)
-        plt.title("Input Image")
-        plt.axis('off')
-        plt.imshow(img_hwc)
+    # if vis_pack is not None:
+    #     img_hwc, gt_np, pred_np = vis_pack
 
-        plt.subplot(1, 4, 2)
-        plt.title("Ground Truth Mask")
-        plt.axis('off')
-        plt.imshow(gt_np.astype(np.uint8), cmap='gray', vmin=0, vmax=1)
+    #     plt.figure(figsize=(14, 4))
 
-        plt.subplot(1, 4, 3)
-        plt.title("Predicted Mask")
-        plt.axis('off')
-        plt.imshow(pred_np.astype(np.uint8), cmap='gray', vmin=0, vmax=1)
+    #     plt.subplot(1, 4, 1)
+    #     plt.title("Input Image")
+    #     plt.axis('off')
+    #     plt.imshow(img_hwc)
 
-        plt.subplot(1, 4, 4)
-        plt.title("Overlay")
-        plt.axis('off')
-        plt.imshow(img_hwc)
-        plt.imshow(pred_np.astype(np.uint8), cmap='jet', alpha=0.45, vmin=0, vmax=1)
+    #     plt.subplot(1, 4, 2)
+    #     plt.title("Ground Truth Mask")
+    #     plt.axis('off')
+    #     plt.imshow(gt_np.astype(np.uint8), cmap='gray', vmin=0, vmax=1)
 
-        plt.tight_layout()
-        plt.show()
+    #     plt.subplot(1, 4, 3)
+    #     plt.title("Predicted Mask")
+    #     plt.axis('off')
+    #     plt.imshow(pred_np.astype(np.uint8), cmap='gray', vmin=0, vmax=1)
+
+    #     plt.subplot(1, 4, 4)
+    #     plt.title("Overlay")
+    #     plt.axis('off')
+    #     plt.imshow(img_hwc)
+    #     plt.imshow(pred_np.astype(np.uint8), cmap='jet', alpha=0.45, vmin=0, vmax=1)
+
+    #     plt.tight_layout()
+    #     plt.show()
 
 if __name__ == "__main__":
-    config = {
-        "data": {
-            "annotations": {
-                "test": "D:/Download/CodeSpace/SAM_Road_diseases/dataset_with_prompt/annotations/test.json"
-            },
-            "image_dir": "D:/Download/CodeSpace/SAM_Road_diseases/dataset_with_prompt/images",
-            "image_size": 1024,
-            "num_workers": 4
-        },
-        "model": {
-            "checkpoint": "D:/Download/CodeSpace/GitFiles/sam_for_road_diseases/finetune/runs/sam_b1/checkpoints/best_model.pth",
-            "model_type": "vit_b"
-        }
-    }
+    # 多个模型放置的文件夹
+    pth_dir = "sam_for_road_diseases/finetune/runs/checkpoints"
+    pth_files = [f for f in os.listdir(pth_dir) if f.endswith('.pth')]
 
-    # 加载模型
-    sam_model = load_sam_model(config)
-
-    # 创建数据加载器
-    test_loader = create_dataloader(config, sam_model)
-
-    # 评估模型
     device = "cuda" if torch.cuda.is_available() else "cpu"
-    evaluate_model(sam_model, test_loader, device=device, thr=0.5, visualize_index=0)
+
+    test_list = []
+
+    # 逐个访问文件夹中的模型文件，进行测试
+    for pth_file in tqdm.tqdm(pth_files, desc="Testing Models"):
+        # print(f"\nTesting model: {pth_file}")
+        # 测试配置
+        config = {
+            "data": {
+                "annotations": {
+                    "test": "dataset_with_prompt/annotations/test.json"
+                },
+                "image_dir": "dataset_with_prompt/images",
+                "image_size": 1024,
+                "num_workers": 6
+            },
+            "model": {
+                "checkpoint": "sam_for_road_diseases/finetune/runs/checkpoints/" + pth_file,
+                "model_type": "vit_b"
+            }
+        }
+
+        # 加载模型
+        sam_model, refine_head_dict = load_model(config)
+
+        # 创建数据加载器
+        test_loader = create_dataloader(config, sam_model)
+
+        # 评估模型
+        iou = evaluate_model(sam_model, refine_head_dict, test_loader, device=device, thr=0.5, visualize_index=0)
+
+        test_list.append((pth_file, iou))
+    print(test_list)

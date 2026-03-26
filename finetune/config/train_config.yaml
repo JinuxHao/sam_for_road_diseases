@@ -47,10 +47,9 @@ optimizer:
 scheduler:
   # type: "ReduceLROnPlateau" # 学习率调度器类型：遇到指标不提升时降低学习率
   # factor: 0.1 # 学习率降低的因子
-  # monitor: "dice" # 监控的指标
-  # mode: "max" # 监控指标的模式，'min' 表示当指标停止下降时降低学习率，'max' 表示当指标停止上升时降低学习率
-  # patience: 5 # 多少个 epoch 不提升后降低学习率
-  # min_lr: 1e-6 # 最小学习率
+  # mode: "min" # 监控指标的模式，'min' 表示当指标停止下降时降低学习率，'max' 表示当指标停止上升时降低学习率
+  # patience: 3 # 多少个 epoch 不提升后降低学习率
+  # min_lr: 1e-5 # 最小学习率
 
   type: "cosine"
   min_lr: 1e-6 # 最小学习率

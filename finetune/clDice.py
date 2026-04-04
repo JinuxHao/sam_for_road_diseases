@@ -1,0 +1,59 @@
+"""clDice损失函数实现。"""
+import torch
+import torch.nn.functional as F
+
+def soft_skeletonize(x, thresh_width=10):
+    """
+    可微分的软骨架化函数。
+    Args:
+        x: 输入张量，形状为 ，值域为 
+        thresh_width: 控制骨架宽度的参数，值越大骨架越细
+    Returns:
+        软骨架张量，形状与输入相同
+    """
+    min_pool_x = torch.nn.functional.max_pool2d(
+        x * -1, (3, 3), 1, 1) * -1
+    contour = torch.relu(torch.nn.functional.max_pool2d(
+        min_pool_x, (3, 3), 1, 1) - min_pool_x)
+    x = torch.relu(x - contour)
+    for _ in range(thresh_width):
+        min_pool_x = torch.nn.functional.max_pool2d(
+            x * -1, (3, 3), 1, 1) * -1
+        contour = torch.relu(torch.nn.functional.max_pool2d(
+            min_pool_x, (3, 3), 1, 1) - min_pool_x)
+        x = torch.relu(x - contour)
+    return x
+
+def clDice_loss(pred, target, smooth=1e-7):
+    """
+    clDice损失函数。
+    Args:
+        pred: 模型预测的概率图，形状为 ，值域为 
+        target: 真实标签，形状为 ，值域为 {0, 1}
+        smooth: 平滑项，防止除零错误
+    Returns:
+        clDice损失值（标量张量）
+    """
+    # 确保输入为float32
+    pred = pred.float()
+    target = target.float()
+    
+    # 计算软骨架
+    skel_pred = soft_skeletonize(pred)
+    skel_target = soft_skeletonize(target)
+    
+    # tp_skeleton: 预测骨架在真实掩码内的覆盖度
+    tp_skeleton = torch.sum(skel_pred * target, dim=(1, 2, 3))
+    denominator_skeleton = torch.sum(skel_pred, dim=(1, 2, 3)) + torch.sum(target, dim=(1, 2, 3))
+    dice_skeleton = (2 * tp_skeleton + smooth) / (denominator_skeleton + smooth)
+    
+    # tp_mask: 真实骨架在预测掩码内的覆盖度
+    tp_mask = torch.sum(skel_target * pred, dim=(1, 2, 3))
+    denominator_mask = torch.sum(skel_target, dim=(1, 2, 3)) + torch.sum(pred, dim=(1, 2, 3))
+    dice_mask = (2 * tp_mask + smooth) / (denominator_mask + smooth)
+    
+    # clDice是两个Dice的调和平均
+    cl_dice = (2 * dice_skeleton * dice_mask) / (dice_skeleton + dice_mask + smooth)
+    
+    # 返回损失（1 - clDice）
+    return 1 - cl_dice.mean()

@@ -32,3 +32,8 @@ RK：过程中遇到一些问题与疑惑：
 2. 比对发现，同时微调image_encoder时，显存占用增大，batch_size需要由8->2，训练时间变长，但训练效果会更好。
 3. 使用dataset_with_prompt，在同等条件下（都训练image_encoder和其他两部分）效果更好。
 4. 在trainer中，对于low_res_masks的处理，有sam_model.postprocess_masks和F.interpolate两种对齐方法，目前看来3.13使用前者，效果较好；但从代码解释和分析来看后者更合理。
+
+## 4.4
+
+1. 在3.13版本基础上，将`masks = self.model.postprocess_masks()`替换为`masks = F.interpolate(masks, size=low_res_masks.shape[2:], mode='bilinear', align_corners=False)`，符合正常训练逻辑，且仍可有效训练。
+2. 搜索参考文献，发现了一个骨架感知的Centerline Dice（clDice）损失函数，适用于道路病害分割任务，考虑后续替代传统Dice损失函数。

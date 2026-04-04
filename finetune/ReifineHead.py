@@ -12,9 +12,9 @@ class RefineHead(nn.Module):
         super().__init__()
         # 将 64x64 的 img embedding 投影并上采样到 256x256 后与 mask logits 融合
         self.img_proj = nn.Sequential(
-            nn.Conv2d(img_emb_ch, mid_ch, kernel_size=1, bias=False),
-            nn.BatchNorm2d(mid_ch),
-            nn.ReLU(inplace=True),
+            nn.Conv2d(img_emb_ch, mid_ch, kernel_size=1, bias=False),# 1x1 卷积降维
+            nn.BatchNorm2d(mid_ch), # 批归一化
+            nn.ReLU(inplace=True), # 激活函数
         )
 
         # mask logits 是 1 通道，先变成 mid_ch
@@ -29,6 +29,7 @@ class RefineHead(nn.Module):
             nn.Conv2d(mid_ch * 2, mid_ch, kernel_size=3, padding=1, bias=False),
             nn.BatchNorm2d(mid_ch),
             nn.ReLU(inplace=True),
+            
             nn.Conv2d(mid_ch, mid_ch, kernel_size=3, padding=1, bias=False),
             nn.BatchNorm2d(mid_ch),
             nn.ReLU(inplace=True),

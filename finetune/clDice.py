@@ -6,7 +6,7 @@ def soft_skeletonize(x, thresh_width=10):
     """
     可微分的软骨架化函数。
     Args:
-        x: 输入张量，形状为 ，值域为 
+        x: 输入张量，形状为 (B, 1, H, W)，值域为 [0, 1]
         thresh_width: 控制骨架宽度的参数，值越大骨架越细
     Returns:
         软骨架张量，形状与输入相同

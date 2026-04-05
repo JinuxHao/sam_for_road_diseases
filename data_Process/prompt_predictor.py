@@ -9,7 +9,7 @@ class PromptPredictor:
     PromptPredictor类：从多实例掩码中生成高质量的点提示和多粒度框提示，适配SAM的输入格式和特征机制。
     核心功能：
     1. 从多实例掩码中拆分出单实例掩码，并提取有效轮廓。
-    2. 纯掩码+图像特征驱动的候选点采样（无质心/框角点），确保点的多样性和代表性。
+    2. 纯掩码+图像特征驱动的候选点采样，确保点的多样性和代表性。
     3. 基于SAM image_embedding特征显著性筛选高质量点，提升提示效果。
     4. 生成多粒度边界框（单实例框 + 多实例聚合框），增强框提示的覆盖能力。
     5. 输出适配SAM输入格式的点坐标、标签和边界框列表，支持后续训练或推理使用。
@@ -21,7 +21,7 @@ class PromptPredictor:
         self.model = sam_model.to(self.device)
         self.sam_predictor = SamPredictor
 
-    # -------------------------- 2. 核心工具函数（适配新需求） --------------------------
+    # -------------------------- 2. 核心工具函数 --------------------------
     def preprocess_mask(self, mask_path: str) -> np.ndarray:
         """加载掩码并二值化（白=前景255，黑=背景0）"""
         mask = cv2.imread(mask_path, cv2.IMREAD_GRAYSCALE)
@@ -33,7 +33,7 @@ class PromptPredictor:
         return binary_mask
 
     def split_mask_to_instances(self, mask: np.ndarray, min_area_threshold: int = 100  # 过滤小噪声轮廓
-        ) -> Tuple[List[np.ndarray], List[np.ndarray]]:
+                                ) -> Tuple[List[np.ndarray], List[np.ndarray]]:
         """将多目标掩码拆分为多个单实例掩码，返回（单实例掩码列表，实例轮廓列表）"""
         
         contours, _ = cv2.findContours(mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)

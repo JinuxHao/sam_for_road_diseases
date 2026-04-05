@@ -3,7 +3,6 @@ import sys
 import json
 import numpy as np
 import torch
-import torch.nn.functional as F
 from torch.utils.data import DataLoader
 import cv2
 import matplotlib.pyplot as plt
@@ -13,7 +12,6 @@ import tqdm
 from typing import Dict, List, Optional, Tuple, Union
 from dataclasses import dataclass, field, asdict
 from datetime import datetime
-from collections import defaultdict
 
 # 将项目根目录添加到路径
 current_dir = os.path.dirname(os.path.abspath(__file__))
@@ -23,9 +21,10 @@ sys.path.insert(0, project_root) # 添加项目根目录到系统路径
 segment_anything_dir = os.path.join(project_root, 'segment_anything')
 sys.path.insert(1, segment_anything_dir)
 
-from segment_anything import sam_model_registry, SamPredictor # type: ignore
+from segment_anything import sam_model_registry # type: ignore
 from Dataset import SAMDataset
 from ReifineHead import RefineHead
+from finetune.sam_infer import sam_forward_batch
 
 
 
@@ -221,69 +220,65 @@ def _sam_forward(
     """
     对一个 batch 执行 SAM 前向推理，返回二值掩码张量。
 
-    支持 batch 中包含以下字段（与 DatasetAnnotationBuilder 输出兼容）：
-        - images:        (B, 3, H, W) 图像张量
-        - point_coords:  (B, N, 2)   点坐标（可选）
-        - point_labels:  (B, N)      点标签（可选）
-        - boxes:         (B, 4)      边界框（可选）
-        - masks:         (B, 1, H, W) 真值掩码（用于监督，不参与推理）
+    支持 batch 中包含以下字段（与本仓库 SAMDataset 输出兼容）：
+        - image:        (B, 3, H, W) 图像张量（已按 SAM 均值方差 normalize）
+        - mask:         (B, 1, H, W) 真值掩码（用于计算指标，不参与推理）
+        - point_coords: (B, N, 2)   点坐标（可选）
+        - point_labels: (B, N)      点标签（可选）
+        - boxes/bbox:   (B, 4)      边界框 XYXY（可选；兼容两种 key）
 
     Returns:
         pred_masks: (B, H, W) 二值预测掩码，dtype=torch.bool
     """
-    images = batch["image"].to(device)                     # (B, 3, H, W)
-    B, _, H, W = images.shape
+    images = batch["image"].to(device)  # (B,3,H,W)
 
-    # ── 图像编码 ──
-    image_embeddings = sam_model.image_encoder(images)      # (B, 256, 64, 64)
+    point_coords = batch.get("point_coords", None) if use_prompt_from_batch else None
+    point_labels = batch.get("point_labels", None) if use_prompt_from_batch else None
+    boxes = None
+    if use_prompt_from_batch:
+        if "boxes" in batch:
+            boxes = batch.get("boxes", None)
+        elif "bbox" in batch:
+            boxes = batch.get("bbox", None)
 
-    # ── 准备 prompt ──
-    sparse_embeddings_list, dense_embeddings_list = [], []
-    for b in range(B):
-        points = labels = boxes = None
+    return sam_forward_batch(
+        sam_model=sam_model,
+        images=images,
+        point_coords=point_coords,
+        point_labels=point_labels,
+        boxes=boxes,
+        refine_head=refine_head,
+        # 评测在 resize 后空间进行，保持输出与 gt 同尺寸
+        input_size=tuple(images.shape[-2:]),
+        original_size=tuple(images.shape[-2:]),
+    )
 
-        if use_prompt_from_batch:
-            if "point_coords" in batch and batch["point_coords"] is not None:
-                pts = batch["point_coords"][b].to(device)    # (N, 2)
-                lbs = batch["point_labels"][b].to(device)    # (N,)
-                points = (pts.unsqueeze(0), lbs.unsqueeze(0))   # SAM 期望带 batch 维
 
-            if "boxes" in batch and batch["boxes"] is not None:
-                boxes = batch["boxes"][b].to(device).unsqueeze(0)   # (1, 4)
+def _denormalize_for_vis(img_chw: torch.Tensor, sam_model) -> np.ndarray:
+    """将 Dataset 输出的 normalize 后图像反归一化到 0..1，便于可视化。
 
-        sparse_emb, dense_emb = sam_model.prompt_encoder(
-            points=points,
-            boxes=boxes,
-            masks=None,
-        )
-        sparse_embeddings_list.append(sparse_emb)
-        dense_embeddings_list.append(dense_emb)
+    约定：Dataset 使用与 SAM preprocess 等价的 normalize：
+        (img/255 - mean01) / std01
+    所以反归一化为：
+        img01 = img_norm * std01 + mean01
+    """
+    img = img_chw.detach().float().permute(1, 2, 0).cpu().numpy()
 
-    sparse_embeddings = torch.cat(sparse_embeddings_list, dim=0)
-    dense_embeddings = torch.cat(dense_embeddings_list, dim=0)
-
-    # ── 掩码解码 ──
-    low_res_masks, _ = sam_model.mask_decoder(
-        image_embeddings=image_embeddings,
-        image_pe=sam_model.prompt_encoder.get_dense_pe(),
-        sparse_prompt_embeddings=sparse_embeddings,
-        dense_prompt_embeddings=dense_embeddings,
-        multimask_output=False,
-    )  # low_res_masks: (B, 1, 256, 256)
-
-    # ── 上采样到原图尺寸并二值化 ──
-    pred_masks = None
-    if refine_head is not None:
-        pred_masks = refine_head(low_res_masks,image_embeddings)
+    mean = getattr(sam_model, "pixel_mean", None)
+    std = getattr(sam_model, "pixel_std", None)
+    if mean is None or std is None:
+        mean01 = np.array([123.675, 116.28, 103.53], dtype=np.float32) / 255.0
+        std01 = np.array([58.395, 57.12, 57.375], dtype=np.float32) / 255.0
     else:
-        pred_masks = sam_model.postprocess_masks(
-            low_res_masks, 
-            input_size=(H, W),
-            original_size=(H, W)
-        ) # (B, 1, H, W)
-    pred_masks = (pred_masks.squeeze(1) > 0.0)   # (B, H, W)，sigmoid 阈值 = 0.5
+        if torch.is_tensor(mean):
+            mean = mean.detach().cpu().view(-1).numpy()
+        if torch.is_tensor(std):
+            std = std.detach().cpu().view(-1).numpy()
+        mean01 = np.asarray(mean, dtype=np.float32).reshape(3) / 255.0
+        std01 = np.asarray(std, dtype=np.float32).reshape(3) / 255.0
 
-    return pred_masks
+    img01 = img * std01 + mean01
+    return np.clip(img01, 0.0, 1.0)
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -485,6 +480,7 @@ def evaluate(
         refine_head = RefineHead()
         refine_head.load_state_dict(refine_head_dict)
         refine_head = refine_head.to(device)
+        refine_head.eval()
 
     print(f"\n{'='*60}")
     print(f"  开始评估: {model_name}")
@@ -529,11 +525,7 @@ def evaluate(
                 should_save = (save_vis_num == -1) or (vis_count < save_vis_num)
                 if should_save and "image" in batch:
                     img_tensor = batch["image"][i]   # (3, H, W)
-                    img_np = img_tensor.permute(1, 2, 0).cpu().numpy()
-                    # 反归一化（假设 ImageNet 归一化，可按需修改）
-                    mean = np.array([0.485, 0.456, 0.406])
-                    std = np.array([0.229, 0.224, 0.225])
-                    img_np = np.clip(img_np * std + mean, 0, 1)
+                    img_np = _denormalize_for_vis(img_tensor, sam_model)
 
                     _visualize_sample(
                         image=img_np,
@@ -672,7 +664,6 @@ def compare_models(
         ("mean_dice",         "Dice"),
         ("mean_precision",    "Precision"),
         ("mean_recall",       "Recall"),
-        ("mean_boundary_iou", "Boundary IoU"),
     ]
     col_w = 14
     header = f"  {'Metric':<18}" + "".join(f"{n:>{col_w}}" for n in reports.keys())
@@ -694,16 +685,17 @@ def load_model(config):
     """加载SAM模型"""
     model_config = config['model']
     checkpoint_path = model_config['checkpoint']
-    checkpoint = torch.load(checkpoint_path)
+    map_location = torch.device("cuda") if torch.cuda.is_available() else torch.device("cpu")
+    checkpoint = torch.load(checkpoint_path, map_location=map_location)
     model_type = model_config['model_type']
     refine_head_dict = None
         
     # 加载模型
     basic_path = "pths/sam_vit_b_01ec64.pth" # 基础模型权重路径
-    sam_model = sam_model_registry[model_type](basic_path) # 先加载基本模型
+    sam_model = sam_model_registry[model_type](checkpoint=basic_path) # 先加载基本模型
     
     if isinstance(checkpoint, dict) and 'model_state_dict' not in checkpoint:
-        sam_model.load_state_dict(checkpoint)
+        sam_model.load_state_dict(checkpoint, strict=False)
     else:
         sam_model.load_state_dict(checkpoint['model_state_dict'], strict=False)
         refine_head_dict = checkpoint['refine_head_state_dict'] if 'refine_head_state_dict' in checkpoint else None
@@ -744,8 +736,6 @@ if __name__ == "__main__":
 
     device = "cuda" if torch.cuda.is_available() else "cpu"
 
-    test_list = []
-
     config = {
         "data": {
             "annotations": {
@@ -762,8 +752,8 @@ if __name__ == "__main__":
     }
 
 
-    # 加载初始模型
-    sam_model = load_model(config)
+    # 加载初始模型（用于 Dataset 读取 pixel_mean/std）
+    sam_model, _ = load_model(config)
 
     # 创建数据加载器
     test_loader = create_dataloader(config, sam_model)

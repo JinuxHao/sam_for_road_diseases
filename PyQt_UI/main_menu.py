@@ -26,6 +26,9 @@ PROJECT_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
 if PROJECT_ROOT not in sys.path:
     sys.path.insert(0, PROJECT_ROOT)
 
+from finetune.sam_infer import predict_refine_with_predictor
+
+
 # 集成本地训练好的SAM模型
 class DiseaseDetectionModel:
     def __init__(self, sam_checkpoint, model_type):
@@ -59,12 +62,11 @@ class DiseaseDetectionModel:
         self.predictor = SamPredictor(self.sam)
 
         # RefineHead：训练时是独立模块，需要在推理时额外加载并调用
-        self.refine_head = RefineHead(img_emb_ch=256, mid_ch=64).to(self.device)
-        self.refine_head.eval()
+        self.refine_head = None
         if isinstance(ckpt_obj, dict) and ckpt_obj.get('refine_head_state_dict', None) is not None:
+            self.refine_head = RefineHead(img_emb_ch=256, mid_ch=64).to(self.device)
             self.refine_head.load_state_dict(ckpt_obj['refine_head_state_dict'], strict=False)
-        else:
-            self.refine_head = None  # 没有 refine head 权重时退化为 None，后续不调用 refine
+            self.refine_head.eval()
 
     # 图像检测操作
     def detect(self, image_path, box=None, points=None):
@@ -107,49 +109,18 @@ class DiseaseDetectionModel:
             mask = masks[np.argmax(scores)]
             return mask.astype(np.uint8)  # 0/1
 
-        # 利用 SamPredictor 做图像预处理+embedding缓存，然后手动走
-        # prompt_encoder -> mask_decoder -> refine_head，得到最终 1024 mask。
-        with torch.inference_mode():
-            image_embeddings = self.predictor.get_image_embedding()  # [1,256,64,64]
+        # 利用 SamPredictor 做图像预处理+embedding缓存，并通过 helper：
+        # - points 自动补 batch 维度（prompt_encoder 期望 (B,N,2)/(B,N)）
+        # - refined logits 使用 sam.postprocess_masks 映射回原图尺寸
 
-            # SamPredictor 内部会维护原图尺寸与网络输入尺寸
-            # 输入给 prompt_encoder/mask_decoder 的 box/points 需要是“变换到网络输入坐标系”的版本
-            if input_box is not None:
-                box_t = self.predictor.transform.apply_boxes(input_box[None, :], image_rgb.shape[:2])
-                box_torch = torch.as_tensor(box_t, dtype=torch.float32, device=self.device)
-            else:
-                box_torch = None
-
-            if point_coords is not None:
-                pts_t = self.predictor.transform.apply_coords(point_coords, image_rgb.shape[:2])
-                point_coords_torch = torch.as_tensor(pts_t, dtype=torch.float32, device=self.device)
-                point_labels_torch = torch.as_tensor(point_labels, dtype=torch.int64, device=self.device)
-            else:
-                point_coords_torch, point_labels_torch = None, None
-
-            sparse_embeddings, dense_embeddings = self.sam.prompt_encoder(
-                points=(point_coords_torch, point_labels_torch) if point_coords_torch is not None else None,
-                boxes=box_torch,
-                masks=None,
-            )
-
-            low_res_masks, iou_predictions = self.sam.mask_decoder(
-                image_embeddings=image_embeddings,
-                image_pe=self.sam.prompt_encoder.get_dense_pe(),
-                sparse_prompt_embeddings=sparse_embeddings,
-                dense_prompt_embeddings=dense_embeddings,
-                multimask_output=True,
-            )
-
-            # 选 iou 最高的那张 low_res mask，然后 refine
-            best_idx = int(torch.argmax(iou_predictions, dim=1).item())
-            low_res_best = low_res_masks[:, best_idx : best_idx + 1, :, :]  # [1,1,256,256]
-
-            refined_logits = self.refine_head(low_res_best, image_embeddings)  # [1,1,1024,1024] logits
-            prob = torch.sigmoid(refined_logits)
-            mask_01 = (prob > 0.5).to(torch.uint8)
-            mask_np = mask_01[0, 0].detach().cpu().numpy()
-            return mask_np.astype(np.uint8)
+        return predict_refine_with_predictor(
+            predictor=self.predictor,
+            refine_head=self.refine_head,
+            box_xyxy=input_box,
+            point_coords=point_coords,
+            point_labels=point_labels,
+            device=self.device,
+        )
 
 
 # 图像显示与标注控件

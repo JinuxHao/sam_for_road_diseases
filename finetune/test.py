@@ -95,101 +95,10 @@ def _compute_confusion_elements(pred: np.ndarray, gt: np.ndarray) -> Tuple[float
     return tp, fp, fn, tn
 
 
-def compute_iou(pred: np.ndarray, gt: np.ndarray, eps: float = 1e-7) -> float:
-    """交并比 IoU = TP / (TP + FP + FN)"""
-    tp, fp, fn, _ = _compute_confusion_elements(pred, gt)
-    return tp / (tp + fp + fn + eps)
-
-
-def compute_dice(pred: np.ndarray, gt: np.ndarray, eps: float = 1e-7) -> float:
-    """Dice 系数 = 2TP / (2TP + FP + FN)"""
-    tp, fp, fn, _ = _compute_confusion_elements(pred, gt)
-    return 2 * tp / (2 * tp + fp + fn + eps)
-
-
-def compute_precision(pred: np.ndarray, gt: np.ndarray, eps: float = 1e-7) -> float:
-    """精确率 = TP / (TP + FP)"""
-    tp, fp, _, _ = _compute_confusion_elements(pred, gt)
-    return tp / (tp + fp + eps)
-
-
-def compute_recall(pred: np.ndarray, gt: np.ndarray, eps: float = 1e-7) -> float:
-    """召回率 = TP / (TP + FN)"""
-    tp, _, fn, _ = _compute_confusion_elements(pred, gt)
-    return tp / (tp + fn + eps)
-
-
-def compute_specificity(pred: np.ndarray, gt: np.ndarray, eps: float = 1e-7) -> float:
-    """特异性 = TN / (TN + FP)"""
-    _, fp, _, tn = _compute_confusion_elements(pred, gt)
-    return tn / (tn + fp + eps)
-
-
-def compute_accuracy(pred: np.ndarray, gt: np.ndarray, eps: float = 1e-7) -> float:
-    """像素准确率 = (TP + TN) / Total"""
-    tp, fp, fn, tn = _compute_confusion_elements(pred, gt)
-    return (tp + tn) / (tp + fp + fn + tn + eps)
-
-
-def compute_hausdorff_distance(pred: np.ndarray, gt: np.ndarray) -> float:
-    """
-    计算 95% Hausdorff 距离（对边界敏感，常用于医学分割评估）
-    若预测或真值全为空掩码，返回 0.0
-    """
-    pred_bool = pred.astype(bool)
-    gt_bool = gt.astype(bool)
-
-    if not pred_bool.any() or not gt_bool.any():
-        return 0.0
-
-    # 提取边界点坐标
-    pred_pts = np.argwhere(pred_bool)
-    gt_pts = np.argwhere(gt_bool)
-
-    # 计算双向最小距离（向量化，避免 O(N²) 循环）
-    # pred → gt
-    diff_p2g = pred_pts[:, None, :] - gt_pts[None, :, :]   # (P, G, 2)
-    dist_p2g = np.sqrt((diff_p2g ** 2).sum(axis=-1)).min(axis=1)   # (P,)
-
-    # gt → pred
-    diff_g2p = gt_pts[:, None, :] - pred_pts[None, :, :]   # (G, P, 2)
-    dist_g2p = np.sqrt((diff_g2p ** 2).sum(axis=-1)).min(axis=1)   # (G,)
-
-    hd95 = max(np.percentile(dist_p2g, 95), np.percentile(dist_g2p, 95))
-    return float(hd95)
-
-
-def compute_boundary_iou(
-    pred: np.ndarray, gt: np.ndarray, dilation_ratio: float = 0.02
-) -> float:
-    """
-    边界 IoU：仅在掩码边界附近区域计算 IoU，对细小目标（如裂缝）更敏感。
-    Args:
-        dilation_ratio: 膨胀半径占图像对角线的比例
-    """
-    h, w = pred.shape
-    diag = np.sqrt(h ** 2 + w ** 2)
-    radius = max(1, int(diag * dilation_ratio))
-    kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * radius + 1,) * 2)
-
-    def get_boundary(mask: np.ndarray) -> np.ndarray:
-        m = mask.astype(np.uint8)
-        dilated = cv2.dilate(m, kernel)
-        eroded = cv2.erode(m, kernel)
-        return (dilated - eroded).astype(bool)
-
-    pred_boundary = get_boundary(pred)
-    gt_boundary = get_boundary(gt)
-
-    intersection = np.logical_and(pred_boundary, gt_boundary).sum()
-    union = np.logical_or(pred_boundary, gt_boundary).sum()
-    return float(intersection / (union + 1e-7))
-
-
-def compute_all_metrics(
-    pred: np.ndarray, gt: np.ndarray, image_id: str = ""
-) -> SampleMetrics:
+def compute_all_metrics(pred: np.ndarray, gt: np.ndarray, 
+                        image_id: str = "") -> SampleMetrics:
     """一次性计算所有指标，返回 SampleMetrics"""
+
     tp, fp, fn, tn = _compute_confusion_elements(pred, gt)
     total = tp + fp + fn + tn + 1e-7
     eps = 1e-7
@@ -200,7 +109,7 @@ def compute_all_metrics(
         dice=2 * tp / (2 * tp + fp + fn + eps),
         precision=tp / (tp + fp + eps),
         recall=tp / (tp + fn + eps),
-        f1=2 * tp / (2 * tp + fp + fn + eps),          # 等同于 Dice
+        f1=2 * tp / (2 * tp + fp + fn + eps), # 等同于 Dice
         specificity=tn / (tn + fp + eps),
         accuracy=(tp + tn) / total,
     )
@@ -210,7 +119,7 @@ def compute_all_metrics(
 # SAM 前向推理辅助函数
 # ─────────────────────────────────────────────────────────────────────────────
 
-def _sam_forward(
+def sam_forward(
     sam_model,
     batch: Dict,
     device: torch.device,
@@ -254,7 +163,7 @@ def _sam_forward(
     )
 
 
-def _denormalize_for_vis(img_chw: torch.Tensor, sam_model) -> np.ndarray:
+def denormalize_for_vis(img_chw: torch.Tensor, sam_model) -> np.ndarray:
     """将 Dataset 输出的 normalize 后图像反归一化到 0..1，便于可视化。
 
     约定：Dataset 使用与 SAM preprocess 等价的 normalize：
@@ -285,29 +194,24 @@ def _denormalize_for_vis(img_chw: torch.Tensor, sam_model) -> np.ndarray:
 # 可视化工具
 # ─────────────────────────────────────────────────────────────────────────────
 
-def _visualize_sample(
-    image: np.ndarray,
-    pred_mask: np.ndarray,
-    gt_mask: np.ndarray,
-    metrics: SampleMetrics,
-    save_path: str,
-    ):
+def visualize_sample(image: np.ndarray, pred_mask: np.ndarray, gt_mask: np.ndarray,
+                     metrics: SampleMetrics, save_path: str,):
     """
     生成四格对比图：原图 | GT | 预测 | 误差图
     误差图颜色约定：绿=TP，红=FP，蓝=FN，黑=TN
     """
     fig, axes = plt.subplots(1, 4, figsize=(20, 5))
 
-    # ── 原图 ──
+    # 原图
     axes[0].imshow(image)
     axes[0].set_title("Input Image", fontsize=12, fontweight="bold")
 
-    # ── Ground Truth ──
+    # Ground Truth
     axes[1].imshow(image)
     axes[1].imshow(gt_mask, alpha=0.5, cmap="Greens")
     axes[1].set_title("Ground Truth", fontsize=12, fontweight="bold")
 
-    # ── 预测掩码 ──
+    # 预测掩码
     axes[2].imshow(image)
     axes[2].imshow(pred_mask, alpha=0.5, cmap="Reds")
     axes[2].set_title(
@@ -315,7 +219,7 @@ def _visualize_sample(
         fontsize=12, fontweight="bold"
     )
 
-    # ── 误差分析图 ──
+    # 误差分析图
     error_map = np.zeros((*gt_mask.shape, 3), dtype=np.uint8)
     tp_mask = np.logical_and(pred_mask, gt_mask)
     fp_mask = np.logical_and(pred_mask, ~gt_mask.astype(bool))
@@ -347,14 +251,12 @@ def _visualize_sample(
     plt.close(fig)
 
 
-def _plot_metrics_distribution(
-    all_metrics: List[SampleMetrics],
-    save_path: str,
-    model_name: str,
-):
+def plot_metrics_distribution(all_metrics: List[SampleMetrics], save_path: str,
+                               model_name: str,):
     """绘制各指标的分布直方图"""
-    metric_names = ["iou", "dice", "precision", "recall", "f1",
-                    "specificity", "accuracy"]
+
+    metric_names = ["iou", "dice", "precision", "recall", 
+                    "f1", "specificity", "accuracy"]
     values = {m: [getattr(s, m) for s in all_metrics] for m in metric_names}
 
     fig, axes = plt.subplots(2, 4, figsize=(20, 8))
@@ -491,7 +393,7 @@ def evaluate(
     with torch.no_grad():
         for batch_idx, batch in enumerate(tqdm.tqdm(test_loader, desc=f"Evaluating [{model_name}]")):
             # ── 前向推理 ──
-            pred_masks = _sam_forward(
+            pred_masks = sam_forward(
                 sam_model, batch, device, 
                 use_prompt_from_batch, refine_head=refine_head
             )   # (B, H, W) bool tensor
@@ -525,9 +427,9 @@ def evaluate(
                 should_save = (save_vis_num == -1) or (vis_count < save_vis_num)
                 if should_save and "image" in batch:
                     img_tensor = batch["image"][i]   # (3, H, W)
-                    img_np = _denormalize_for_vis(img_tensor, sam_model)
+                    img_np = denormalize_for_vis(img_tensor, sam_model)
 
-                    _visualize_sample(
+                    visualize_sample(
                         image=img_np,
                         pred_mask=pred_np,
                         gt_mask=gt_np,
@@ -599,7 +501,7 @@ def evaluate(
 
         # 分布图
         dist_path = output_path / "metrics_distribution.png"
-        _plot_metrics_distribution(all_metrics, str(dist_path), model_name)
+        plot_metrics_distribution(all_metrics, str(dist_path), model_name)
         print(f"[INFO] 分布图已保存: {dist_path.resolve()}")
 
     return report
@@ -608,7 +510,6 @@ def evaluate(
 # ─────────────────────────────────────────────────────────────────────────────
 # 多模型对比接口
 # ─────────────────────────────────────────────────────────────────────────────
-
 def compare_models(
     models: Dict[str, object],
     test_loader,
@@ -681,6 +582,10 @@ def compare_models(
 
     return reports
 
+
+# ────────────────────────────────────────────────────────────────────────────
+# 模型加载与数据准备
+# ────────────────────────────────────────────────────────────────────────────
 def load_model(config):
     """加载SAM模型"""
     model_config = config['model']
@@ -706,7 +611,7 @@ def load_model(config):
     return sam_model, refine_head_dict
 
 
-def create_dataloader(config,sam_model):
+def create_dataloader(config, sam_model):
     """创建测试数据加载器"""
     data_config = config['data']
 
@@ -720,7 +625,7 @@ def create_dataloader(config,sam_model):
         
     test_loader = DataLoader(
         test_dataset,
-        batch_size= 4, # 根据显存调整
+        batch_size= 2, # 根据显存调整
         shuffle=False, # 测试时不需要打乱
         num_workers=data_config['num_workers'],
         pin_memory=True

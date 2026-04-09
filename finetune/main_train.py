@@ -96,19 +96,20 @@ def load_model(config):
     sam_model = sam_model_registry['vit_b'](checkpoint='sam_for_road_diseases/finetune/vit_model/sam_vit_b_01ec64.pth')  
     # 旧格式：直接是 state_dict
     if isinstance(checkpoint, dict) and 'model_state_dict' not in checkpoint:
-        sam_model.load_state_dict(checkpoint, strict=False)
+        sam_model.load_state_dict(checkpoint)
         # 生成新的无权重的 refine head
         refine_head = RefineHead()
         print(f'Loaded legacy checkpoint weights from: {model_config["checkpoint"]}')
         return sam_model, refine_head
 
     # 新格式：包含 model_state_dict、optimizer_state_dict、scheduler_state_dict、epoch、dice_hard、loss 等信息
-    sam_model.load_state_dict(checkpoint['model_state_dict'], strict=False)
+    sam_model.load_state_dict(checkpoint['model_state_dict'])
 
     # refine head（旧 ckpt 可能没有）
     refine_head = RefineHead()  
     if isinstance(checkpoint, dict) and checkpoint['refine_head_state_dict'] is not None:
-        refine_head.load_state_dict(checkpoint['refine_head_state_dict'], strict=False)
+        refine_head.load_state_dict(checkpoint['refine_head_state_dict'])
+        print(f'Loaded refine head weights from: {model_config["checkpoint"]}')
 
     return sam_model, refine_head
 

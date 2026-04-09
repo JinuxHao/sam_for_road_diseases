@@ -6,50 +6,60 @@ from typing import Dict, List, Tuple, Union
 
 class PromptPredictor:
     """
-    PromptPredictor类：从多实例掩码中生成高质量的点提示和多粒度框提示，适配SAM的输入格式和特征机制。
-    核心功能：
-    1. 从多实例掩码中拆分出单实例掩码，并提取有效轮廓。
-    2. 纯掩码+图像特征驱动的候选点采样，确保点的多样性和代表性。
-    3. 基于SAM image_embedding特征显著性筛选高质量点，提升提示效果。
-    4. 生成多粒度边界框（单实例框 + 多实例聚合框），增强框提示的覆盖能力。
-    5. 输出适配SAM输入格式的点坐标、标签和边界框列表，支持后续训练或推理使用。
-    """
-    def __init__(self, sam_model, SamPredictor):
-        # 初始化
-        self.device = "cuda" if torch.cuda.is_available() else "cpu"
+    Generate point prompts and a single box prompt from an existing mask.
 
+    Training alignment in this repo:
+    - Trainer ultimately feeds one point and one XYXY box into SAM.
+    - Dataset expects annotation["bbox"] to stay in COCO format [x, y, w, h].
+    - Dataset optionally reads annotation["bbox_prompt"] as the prompt box, also in COCO format.
+
+    So this predictor keeps the training prompt as a single box aligned with the
+    full target mask, while retaining candidate XYXY boxes only for inspection.
+    """
+
+    def __init__(self, sam_model, SamPredictor):
+        self.device = "cuda" if torch.cuda.is_available() else "cpu"
         self.model = sam_model.to(self.device)
         self.sam_predictor = SamPredictor
 
-    # -------------------------- 2. 核心工具函数 --------------------------
     def preprocess_mask(self, mask_path: str) -> np.ndarray:
-        """加载掩码并二值化（白=前景255，黑=背景0）"""
         mask = cv2.imread(mask_path, cv2.IMREAD_GRAYSCALE)
         if mask is None:
             raise ValueError(f"Failed to load mask image from {mask_path}")
-        mask = mask.astype(np.uint8)
-        
-        _, binary_mask = cv2.threshold(mask, 127, 255, cv2.THRESH_BINARY)
+        _, binary_mask = cv2.threshold(mask.astype(np.uint8), 127, 255, cv2.THRESH_BINARY)
         return binary_mask
 
-    def split_mask_to_instances(self, mask: np.ndarray, min_area_threshold: int = 100  # 过滤小噪声轮廓
-                                ) -> Tuple[List[np.ndarray], List[np.ndarray]]:
-        """将多目标掩码拆分为多个单实例掩码，返回（单实例掩码列表，实例轮廓列表）"""
-        
-        contours, _ = cv2.findContours(mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
-        instance_masks = []
-        valid_contours = []
-        
-        for cnt in contours:
-            area = cv2.contourArea(cnt)
-            if area < min_area_threshold:  # 过滤小噪声
+    def split_mask_to_instances(
+        self,
+        mask: np.ndarray,
+        min_area_threshold: int = 100,
+    ) -> Tuple[List[np.ndarray], List[np.ndarray]]:
+        """
+        Split a binary mask into connected components.
+
+        Using connected components is more stable than relying only on external
+        contours, and it preserves the original component pixels instead of
+        filling everything from an outer contour.
+        """
+        binary_mask = (mask > 0).astype(np.uint8)
+        num_labels, labels, stats, _ = cv2.connectedComponentsWithStats(binary_mask, connectivity=8)
+
+        instance_masks: List[np.ndarray] = []
+        valid_contours: List[np.ndarray] = []
+
+        for label_idx in range(1, num_labels):
+            area = int(stats[label_idx, cv2.CC_STAT_AREA])
+            if area < min_area_threshold:
                 continue
-            # 为当前实例创建独立掩码
-            instance_mask = np.zeros_like(mask)
-            cv2.drawContours(instance_mask, [cnt], -1, 255, -1)
+
+            instance_mask = np.where(labels == label_idx, 255, 0).astype(np.uint8)
+            contours, _ = cv2.findContours(instance_mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+            if not contours:
+                continue
+
             instance_masks.append(instance_mask)
-            valid_contours.append(cnt)
-        
+            valid_contours.append(max(contours, key=cv2.contourArea))
+
         return instance_masks, valid_contours
 
     def sample_candidate_points(
@@ -57,176 +67,353 @@ class PromptPredictor:
         instance_masks: List[np.ndarray],
         full_mask: np.ndarray,
         image_shape: Tuple[int, int],
-        fg_sample_num: int = 100,  # 前景总采样数（所有实例共享）
-        bg_sample_num: int = 50,   # 背景总采样数
-        bg_margin: int = 20        # 背景点远离前景的最小距离
+        fg_sample_num: int = 100,
+        bg_sample_num: int = 50,
+        bg_margin: int = 20,
+        hard_bg_margin: int = 12,
+        hard_bg_ratio: float = 0.7,
     ) -> Tuple[np.ndarray, np.ndarray]:
-        """
-        掩码+图像特征驱动的候选点采样
-        返回：(所有候选点坐标, 候选点标签) → 标签1=前景，0=背景
-        """
-        # -------------------------- 1. 前景点采样（所有实例的前景区域） --------------------------
         all_fg_coords = []
         for inst_mask in instance_masks:
-            # 获取当前实例的所有前景像素坐标 (y, x)
             fg_coords = np.argwhere(inst_mask == 255)
             if len(fg_coords) > 0:
-                all_fg_coords.append(fg_coords[:, [1, 0]])  # 转换为 (x, y) 适配SAM格式
-            
-        # 将所有实例的前景坐标合并为一个大数组
-        all_fg_coords = np.vstack(all_fg_coords) if all_fg_coords else np.array([])
-        
-        # 随机采样指定数量的前景点（不足则取全部）
-        fg_sample = []
+                all_fg_coords.append(fg_coords[:, [1, 0]])
+
+        all_fg_coords = np.vstack(all_fg_coords) if all_fg_coords else np.empty((0, 2), dtype=np.float32)
+
+        fg_sample = np.empty((0, 2), dtype=np.float32)
         if len(all_fg_coords) > 0:
             sample_idx = np.random.choice(len(all_fg_coords), min(fg_sample_num, len(all_fg_coords)), replace=False)
-            fg_sample = all_fg_coords[sample_idx]
-        fg_labels = np.ones(len(fg_sample), dtype=int)  # 前景标签=1
-        
-        # -------------------------- 2. 背景点采样（远离所有前景） --------------------------
-        # 生成前景的距离变换图（值越大，离前景越远）
+            fg_sample = all_fg_coords[sample_idx].astype(np.float32)
+        fg_labels = np.ones(len(fg_sample), dtype=np.int64)
+
         dist_transform = cv2.distanceTransform(255 - full_mask, cv2.DIST_L2, 5)
-        # 筛选：背景区域 + 距离前景≥bg_margin
-        bg_coords = np.argwhere((dist_transform >= bg_margin) & (full_mask == 0))
-        bg_sample = []
-        if len(bg_coords) > 0:
-            bg_coords = bg_coords[:, [1, 0]]  # (y, x) → (x, y)
-            sample_idx = np.random.choice(len(bg_coords), min(bg_sample_num, len(bg_coords)), replace=False)
-            bg_sample = bg_coords[sample_idx]
-        bg_labels = np.zeros(len(bg_sample), dtype=int)  # 背景标签=0
-        
-        # -------------------------- 3. 合并前景/背景候选点 --------------------------
-        all_candidate_points = np.vstack([fg_sample, bg_sample]) if len(fg_sample) + len(bg_sample) > 0 else np.array([])
-        all_candidate_labels = np.hstack([fg_labels, bg_labels]) if len(fg_sample) + len(bg_sample) > 0 else np.array([])
-        
+
+        hard_bg_coords = np.argwhere(
+            (full_mask == 0) &
+            (dist_transform > 0) &
+            (dist_transform <= hard_bg_margin)
+        )
+        easy_bg_coords = np.argwhere((full_mask == 0) & (dist_transform >= bg_margin))
+
+        bg_sample_parts = []
+        target_hard = int(round(bg_sample_num * hard_bg_ratio))
+        target_easy = max(0, bg_sample_num - target_hard)
+
+        if len(hard_bg_coords) > 0 and target_hard > 0:
+            hard_bg_coords = hard_bg_coords[:, [1, 0]]
+            sample_idx = np.random.choice(len(hard_bg_coords), min(target_hard, len(hard_bg_coords)), replace=False)
+            bg_sample_parts.append(hard_bg_coords[sample_idx].astype(np.float32))
+
+        if len(easy_bg_coords) > 0 and target_easy > 0:
+            easy_bg_coords = easy_bg_coords[:, [1, 0]]
+            sample_idx = np.random.choice(len(easy_bg_coords), min(target_easy, len(easy_bg_coords)), replace=False)
+            bg_sample_parts.append(easy_bg_coords[sample_idx].astype(np.float32))
+
+        current_bg = sum(len(part) for part in bg_sample_parts)
+        if current_bg < bg_sample_num:
+            residual_bg_coords = np.argwhere(full_mask == 0)
+            if len(residual_bg_coords) > 0:
+                residual_bg_coords = residual_bg_coords[:, [1, 0]]
+                sample_idx = np.random.choice(
+                    len(residual_bg_coords),
+                    min(bg_sample_num - current_bg, len(residual_bg_coords)),
+                    replace=False,
+                )
+                bg_sample_parts.append(residual_bg_coords[sample_idx].astype(np.float32))
+
+        bg_sample = (
+            np.vstack(bg_sample_parts).astype(np.float32)
+            if bg_sample_parts
+            else np.empty((0, 2), dtype=np.float32)
+        )
+        bg_labels = np.zeros(len(bg_sample), dtype=np.int64)
+
+        if len(fg_sample) + len(bg_sample) == 0:
+            return np.empty((0, 2), dtype=np.float32), np.empty((0,), dtype=np.int64)
+
+        all_candidate_points = np.vstack([fg_sample, bg_sample]).astype(np.float32)
+        all_candidate_labels = np.hstack([fg_labels, bg_labels]).astype(np.int64)
         return all_candidate_points, all_candidate_labels
 
-    def get_feature_saliency_score(
-        self,
-        sam_predictor, 
-        points: np.ndarray
-    ) -> np.ndarray:
-        """计算候选点的Image Embedding特征显著性分数（L2范数）"""
-        image_embedding = sam_predictor.features  # SAM image_encoder输出的图像嵌入 (1, 256, 64, 64)
+    def get_point_embeddings(self, sam_predictor, points: np.ndarray) -> np.ndarray:
+        image_embedding = sam_predictor.features
         embed_h, embed_w = image_embedding.shape[-2:]
-        input_size = sam_predictor.input_size  # SAM输入尺寸 (1024, 1024)
+        input_h, input_w = sam_predictor.input_size
 
-        # 原始图像坐标 → Image Embedding坐标（64x64）
-        scale_w = embed_w / input_size[0]
-        scale_h = embed_h / input_size[1]
-        
+        scale_w = embed_w / float(input_w)
+        scale_h = embed_h / float(input_h)
+
         points_embed = points.copy()
         points_embed[:, 0] = points_embed[:, 0] * scale_w
         points_embed[:, 1] = points_embed[:, 1] * scale_h
         points_embed = np.round(points_embed).astype(int)
-        # 确保坐标在有效范围内
         points_embed[:, 0] = np.clip(points_embed[:, 0], 0, embed_w - 1)
         points_embed[:, 1] = np.clip(points_embed[:, 1], 0, embed_h - 1)
-        
-        # 计算每个点的特征L2范数（显著性分数）
-        scores = []
-        for (x, y) in points_embed:
-            feat = image_embedding[0, :, y, x].cpu().numpy()
-            scores.append(np.linalg.norm(feat))
-        return np.array(scores)
 
+        feats = []
+        for x, y in points_embed:
+            feat = image_embedding[0, :, y, x].detach().cpu().numpy().astype(np.float32)
+            feats.append(feat)
+        return np.stack(feats, axis=0) if feats else np.empty((0, image_embedding.shape[1]), dtype=np.float32)
+
+    @staticmethod
+    def _l2_normalize(x: np.ndarray, eps: float = 1e-6) -> np.ndarray:
+        norm = np.linalg.norm(x, axis=-1, keepdims=True)
+        return x / np.clip(norm, eps, None)
+
+    def score_candidate_points(
+        self,
+        sam_predictor,
+        candidate_points: np.ndarray,
+        candidate_labels: np.ndarray,
+        full_mask: np.ndarray,
+    ) -> np.ndarray:
+        if len(candidate_points) == 0:
+            return np.empty((0,), dtype=np.float32)
+
+        point_embeddings = self.get_point_embeddings(sam_predictor, candidate_points)
+        point_embeddings_norm = self._l2_normalize(point_embeddings)
+        saliency = np.linalg.norm(point_embeddings, axis=1).astype(np.float32)
+
+        fg_mask = candidate_labels == 1
+        bg_mask = candidate_labels == 0
+
+        if fg_mask.sum() > 0:
+            fg_proto = self._l2_normalize(point_embeddings[fg_mask].mean(axis=0, keepdims=True))[0]
+        else:
+            fg_proto = np.zeros((point_embeddings.shape[1],), dtype=np.float32)
+
+        if bg_mask.sum() > 0:
+            bg_proto = self._l2_normalize(point_embeddings[bg_mask].mean(axis=0, keepdims=True))[0]
+        else:
+            bg_proto = np.zeros((point_embeddings.shape[1],), dtype=np.float32)
+
+        sim_to_fg = point_embeddings_norm @ fg_proto
+        sim_to_bg = point_embeddings_norm @ bg_proto
+
+        fg_dist = cv2.distanceTransform(full_mask.astype(np.uint8), cv2.DIST_L2, 5)
+        bg_dist = cv2.distanceTransform((255 - full_mask).astype(np.uint8), cv2.DIST_L2, 5)
+
+        point_xy = np.round(candidate_points).astype(int)
+        point_xy[:, 0] = np.clip(point_xy[:, 0], 0, full_mask.shape[1] - 1)
+        point_xy[:, 1] = np.clip(point_xy[:, 1], 0, full_mask.shape[0] - 1)
+
+        fg_depth = np.asarray([fg_dist[y, x] for x, y in point_xy], dtype=np.float32)
+        bg_depth = np.asarray([bg_dist[y, x] for x, y in point_xy], dtype=np.float32)
+
+        fg_depth = fg_depth / max(1.0, float(fg_depth.max()))
+        bg_depth = bg_depth / max(1.0, float(bg_depth.max()))
+        saliency = saliency / max(1e-6, float(saliency.max()))
+
+        scores = np.zeros((len(candidate_points),), dtype=np.float32)
+        if fg_mask.sum() > 0:
+            scores[fg_mask] = (
+                0.55 * sim_to_fg[fg_mask]
+                - 0.20 * sim_to_bg[fg_mask]
+                + 0.25 * fg_depth[fg_mask]
+                + 0.10 * saliency[fg_mask]
+            )
+
+        if bg_mask.sum() > 0:
+            boundary_hardness = 1.0 - bg_depth[bg_mask]
+            scores[bg_mask] = (
+                0.35 * sim_to_bg[bg_mask]
+                + 0.35 * sim_to_fg[bg_mask]
+                + 0.20 * boundary_hardness
+                + 0.10 * saliency[bg_mask]
+            )
+        return scores
+
+    @staticmethod
+    def select_diverse_points(
+        points: np.ndarray,
+        scores: np.ndarray,
+        top_k: int,
+        min_distance: float,
+    ) -> np.ndarray:
+        if len(points) == 0 or top_k <= 0:
+            return np.empty((0,), dtype=np.int64)
+
+        order = np.argsort(scores)[::-1]
+        selected_indices: List[int] = []
+
+        for idx in order:
+            if len(selected_indices) >= top_k:
+                break
+
+            if not selected_indices:
+                selected_indices.append(int(idx))
+                continue
+
+            distances = np.linalg.norm(points[selected_indices] - points[idx], axis=1)
+            if np.all(distances >= min_distance):
+                selected_indices.append(int(idx))
+
+        if len(selected_indices) < min(top_k, len(points)):
+            for idx in order:
+                if len(selected_indices) >= min(top_k, len(points)):
+                    break
+                if int(idx) not in selected_indices:
+                    selected_indices.append(int(idx))
+
+        return np.asarray(selected_indices, dtype=np.int64)
 
     def filter_high_quality_points(
         self,
         sam_predictor,
         candidate_points: np.ndarray,
         candidate_labels: np.ndarray,
-        top_k_fg: int = 5,  # 筛选的高质量前景点数量
-        top_k_bg: int = 2   # 筛选的高质量背景点数量
+        full_mask: np.ndarray,
+        top_k_fg: int = 5,
+        top_k_bg: int = 2,
+        fg_min_distance: float = 35.0,
+        bg_min_distance: float = 25.0,
     ) -> Tuple[np.ndarray, np.ndarray]:
-        """
-        基于image_embedding特征显著性筛选高质量点（核心逻辑）
-        原理：特征L2范数越高，语义响应越强，点越具代表性
-        """
-        if len(candidate_points) == 0:
-            return np.array([]), np.array([])
-        
-        # 计算所有候选点的特征显著性分数
-        saliency_scores = self.get_feature_saliency_score(sam_predictor, candidate_points)
+        if len(candidate_points) == 0: 
+            # 没有候选点时返回空数组，避免后续处理出错
+            return np.empty((0, 2), dtype=np.float32), np.empty((0,), dtype=np.int64)
 
-        # 分离前景/背景点，分别筛选top-k
+        point_scores = self.score_candidate_points(
+            sam_predictor=sam_predictor,
+            candidate_points=candidate_points,
+            candidate_labels=candidate_labels,
+            full_mask=full_mask,
+        )
+
         fg_mask = candidate_labels == 1
         bg_mask = candidate_labels == 0
-        
-        # 筛选高质量前景点（分数最高的top_k_fg个）
-        high_quality_fg = []
-        if fg_mask.sum() > 0:
-            fg_scores = saliency_scores[fg_mask]
-            fg_points = candidate_points[fg_mask]
-            top_fg_idx = np.argsort(fg_scores)[-min(top_k_fg, len(fg_scores)):]
-            high_quality_fg = fg_points[top_fg_idx]
-        
-        # 筛选高质量背景点（分数最高的top_k_bg个）
-        high_quality_bg = []
-        if bg_mask.sum() > 0:
-            bg_scores = saliency_scores[bg_mask]
-            bg_points = candidate_points[bg_mask]
-            top_bg_idx = np.argsort(bg_scores)[-min(top_k_bg, len(bg_scores)):]
-            high_quality_bg = bg_points[top_bg_idx]
-        
-        # 合并高质量点
-        high_quality_points = np.vstack([high_quality_fg, high_quality_bg]) if len(high_quality_fg) + len(high_quality_bg) > 0 else np.array([])
-        high_quality_labels = np.hstack([
-            np.ones(len(high_quality_fg), dtype=int),
-            np.zeros(len(high_quality_bg), dtype=int)
-        ]) if len(high_quality_fg) + len(high_quality_bg) > 0 else np.array([])
-        
-        return high_quality_points, high_quality_labels
 
+        high_quality_fg = np.empty((0, 2), dtype=np.float32)
+        if fg_mask.sum() > 0:
+            fg_scores = point_scores[fg_mask]
+            fg_points = candidate_points[fg_mask]
+            top_fg_idx = self.select_diverse_points(
+                points=fg_points,
+                scores=fg_scores,
+                top_k=min(top_k_fg, len(fg_scores)),
+                min_distance=fg_min_distance,
+            )
+            high_quality_fg = fg_points[top_fg_idx]
+
+        high_quality_bg = np.empty((0, 2), dtype=np.float32)
+        if bg_mask.sum() > 0:
+            bg_scores = point_scores[bg_mask]
+            bg_points = candidate_points[bg_mask]
+            top_bg_idx = self.select_diverse_points(
+                points=bg_points,
+                scores=bg_scores,
+                top_k=min(top_k_bg, len(bg_scores)),
+                min_distance=bg_min_distance,
+            )
+            high_quality_bg = bg_points[top_bg_idx]
+
+        if len(high_quality_fg) + len(high_quality_bg) == 0:
+            return np.empty((0, 2), dtype=np.float32), np.empty((0,), dtype=np.int64)
+
+        high_quality_points = np.vstack([high_quality_fg, high_quality_bg]).astype(np.float32)
+        high_quality_labels = np.hstack(
+            [
+                np.ones(len(high_quality_fg), dtype=np.int64),
+                np.zeros(len(high_quality_bg), dtype=np.int64),
+            ]
+        )
+        return high_quality_points, high_quality_labels
 
     def generate_multi_granularity_bboxes(
         self,
         contours: List[np.ndarray],
         image_shape: Tuple[int, int],
-        num_single_bboxes: int = 3,   # 单实例框数量（选面积最大的N个实例）
-        num_aggregate_bboxes: int = 2 # 多实例聚合框数量（覆盖多个实例）
-    ) -> List[np.ndarray]:
-        """
-        生成多粒度边界框（支持单实例框 + 多实例聚合框）
-        返回：所有边界框列表（XYXY格式）
-        """
-        all_bboxes = []
+        num_single_bboxes: int = 3,
+        num_aggregate_bboxes: int = 2,
+    ) -> List[List[int]]:
+        all_bboxes: List[np.ndarray] = []
         h, w = image_shape[:2]
-        
-        # -------------------------- 1. 单实例框（选面积最大的num_single_bboxes个实例） --------------------------
-        # 按实例面积排序（降序）
+
         contour_areas = [cv2.contourArea(cnt) for cnt in contours]
-        sorted_idx = np.argsort(contour_areas)[::-1]  # 面积从大到小
+        sorted_idx = np.argsort(contour_areas)[::-1]
         top_contours = [contours[i] for i in sorted_idx[:num_single_bboxes]]
-        
+
         for cnt in top_contours:
             x, y, box_w, box_h = cv2.boundingRect(cnt)
-            single_bbox = np.array([x, y, x + box_w, y + box_h])
-            all_bboxes.append(single_bbox)
-        
-        # -------------------------- 2. 多实例聚合框（覆盖多个实例） --------------------------
+            all_bboxes.append(np.array([x, y, x + box_w, y + box_h], dtype=np.int32))
+
         if len(contours) >= 2 and num_aggregate_bboxes > 0:
-            # 计算所有实例的外接矩形（全局聚合框）
             all_points = np.vstack([cnt.reshape(-1, 2) for cnt in contours])
             x_min, y_min = all_points.min(axis=0)
             x_max, y_max = all_points.max(axis=0)
-            global_bbox = np.array([x_min, y_min, x_max, y_max])
-            all_bboxes.append(global_bbox)
-            
-            # 生成局部聚合框（比如前2个大实例的聚合框）
+            all_bboxes.append(np.array([x_min, y_min, x_max, y_max], dtype=np.int32))
+
             if len(sorted_idx) >= 2 and num_aggregate_bboxes > 1:
                 top2_contours = [contours[sorted_idx[0]], contours[sorted_idx[1]]]
                 top2_points = np.vstack([cnt.reshape(-1, 2) for cnt in top2_contours])
                 x_min2, y_min2 = top2_points.min(axis=0)
                 x_max2, y_max2 = top2_points.max(axis=0)
-                local_bbox = np.array([x_min2, y_min2, x_max2, y_max2])
-                all_bboxes.append(local_bbox)
-        
-        # 确保所有框在图像范围内
-        all_bboxes = [np.clip(bbox, 0, max(w, h)) for bbox in all_bboxes]
-        return all_bboxes
+                all_bboxes.append(np.array([x_min2, y_min2, x_max2, y_max2], dtype=np.int32))
 
-    # -------------------------- 3. 主函数：生成点+框提示 --------------------------
+        clipped = []
+        for bbox in all_bboxes:
+            bbox = np.clip(bbox, [0, 0, 0, 0], [w - 1, h - 1, w - 1, h - 1]).astype(np.int32)
+            clipped.append(bbox.tolist())
+        return clipped
+
+    @staticmethod
+    def xyxy_to_coco(bbox_xyxy: Union[np.ndarray, List[float], Tuple[float, float, float, float]]) -> List[int]:
+        bbox = np.asarray(bbox_xyxy, dtype=np.float32).reshape(-1)
+        if bbox.size != 4:
+            return [0, 0, 1, 1]
+
+        x0, y0, x1, y1 = bbox.tolist()
+        x0, x1 = sorted((x0, x1))
+        y0, y1 = sorted((y0, y1))
+        w = max(1.0, x1 - x0)
+        h = max(1.0, y1 - y0)
+        return [int(round(x0)), int(round(y0)), int(round(w)), int(round(h))]
+
+    def generate_prompt_bbox(
+        self,
+        full_mask: np.ndarray,
+        contours: List[np.ndarray],
+        image_shape: Tuple[int, int],
+        bbox_padding_ratio: float = 0.05,
+        max_padding_px: int = 12,
+    ) -> Dict[str, List[int]]:
+        """
+        Generate one box prompt aligned with the whole target mask.
+
+        This fixes the training mismatch where a list of XYXY boxes was being
+        written into COCO's bbox field.
+        """
+        h, w = image_shape[:2]
+        ys, xs = np.where(full_mask > 0)
+
+        if len(xs) > 0 and len(ys) > 0:
+            x0, y0, x1, y1 = int(xs.min()), int(ys.min()), int(xs.max()), int(ys.max())
+        elif contours:
+            all_points = np.vstack([cnt.reshape(-1, 2) for cnt in contours])
+            x0, y0 = [int(v) for v in all_points.min(axis=0).tolist()]
+            x1, y1 = [int(v) for v in all_points.max(axis=0).tolist()]
+        else:
+            x0, y0, x1, y1 = 0, 0, min(1, w - 1), min(1, h - 1)
+
+        box_w = max(1, x1 - x0)
+        box_h = max(1, y1 - y0)
+        pad_x = min(max_padding_px, max(1, int(round(box_w * bbox_padding_ratio))))
+        pad_y = min(max_padding_px, max(1, int(round(box_h * bbox_padding_ratio))))
+
+        bbox_xyxy = [
+            max(0, x0 - pad_x),
+            max(0, y0 - pad_y),
+            min(w - 1, x1 + pad_x),
+            min(h - 1, y1 + pad_y),
+        ]
+
+        bbox_xyxy = np.clip(np.asarray(bbox_xyxy, dtype=np.int32), [0, 0, 0, 0], [w - 1, h - 1, w - 1, h - 1]).tolist()
+        return {
+            "xyxy": [int(v) for v in bbox_xyxy],
+            "coco": self.xyxy_to_coco(bbox_xyxy),
+        }
+
     def generate_high_quality_prompts(
         self,
         image_path: str,
@@ -237,166 +424,162 @@ class PromptPredictor:
         top_k_bg: int = 2,
         num_single_bboxes: int = 3,
         num_aggregate_bboxes: int = 2,
-        min_area_threshold: int = 100
-    ) -> Dict[str, Union[np.ndarray, List[np.ndarray]]]:
-        """
-        生成高质量提示：纯特征筛选的前景/背景点 + 多粒度边界框
-        返回：{"points": 点坐标(N×2), "labels": 点标签(N), "bboxes": 边界框列表}
-        """
-        # 1. 加载数据
+        min_area_threshold: int = 100,
+    ) -> Dict[str, Union[List[List[float]], List[int], List[List[int]]]]:
         image = cv2.imread(image_path)
         if image is None:
-            raise ValueError("无法加载图像")
-        image = cv2.cvtColor(image, cv2.COLOR_BGR2RGB) # 将BGR格式转换为RGB格式
+            raise ValueError(f"Failed to load image from {image_path}")
+        image = cv2.cvtColor(image, cv2.COLOR_BGR2RGB)
 
         full_mask = self.preprocess_mask(mask_path)
         image_shape = image.shape
-        
-        # 2. 实例分割（拆分多实例掩码）
+
         instance_masks, contours = self.split_mask_to_instances(full_mask, min_area_threshold)
         if len(instance_masks) == 0:
-            raise ValueError("掩码中未检测到有效前景实例（已过滤小噪声）")
-        
-        # 3. 生成Image Embedding（SAM image_encoder的核心输出）
+            raise ValueError("No valid foreground instance found in mask after filtering.")
+
         self.sam_predictor.set_image(image)
-        
-        # 4. 采样候选点（纯掩码驱动，无质心/框角点）
+
         candidate_points, candidate_labels = self.sample_candidate_points(
-            instance_masks, full_mask, image_shape, fg_sample_num, bg_sample_num
+            instance_masks,
+            full_mask,
+            image_shape,
+            fg_sample_num,
+            bg_sample_num,
         )
-        
-        # 5. 基于Image Embedding筛选高质量点
         high_quality_points, high_quality_labels = self.filter_high_quality_points(
-            self.sam_predictor, candidate_points, candidate_labels, top_k_fg, top_k_bg
+            self.sam_predictor,
+            candidate_points,
+            candidate_labels,
+            full_mask,
+            top_k_fg,
+            top_k_bg,
         )
-        
-        # 6. 生成多粒度边界框（单实例+多实例聚合）
-        all_bboxes = self.generate_multi_granularity_bboxes(
-            contours, image_shape, num_single_bboxes, num_aggregate_bboxes
+
+        prompt_bbox = self.generate_prompt_bbox(full_mask, contours, image_shape)
+        candidate_bboxes_xyxy = self.generate_multi_granularity_bboxes(
+            contours,
+            image_shape,
+            num_single_bboxes,
+            num_aggregate_bboxes,
         )
-        
-        # 7. 整理结果
+
         prompts = {
-            "points": high_quality_points,
-            "labels": high_quality_labels,
-            "bboxes": all_bboxes,
-            "instance_masks": instance_masks  # 保留实例掩码用于验证
+            "points": high_quality_points.astype(np.float32).tolist(),
+            "labels": high_quality_labels.astype(np.int64).tolist(),
+            "bbox_prompt": prompt_bbox["coco"],
+            "bbox_prompt_xyxy": prompt_bbox["xyxy"],
+            "candidate_bboxes_xyxy": candidate_bboxes_xyxy,
         }
-        
-        # 重置predictor缓存（批量处理必备）
+
         self.sam_predictor.reset_image()
         return prompts
 
-    # -------------------------- 4. 可视化函数：验证提示效果 --------------------------
     def visualize_prompts(
         self,
         image_path: str,
         mask_path: str,
-        prompts: Dict[str, Union[np.ndarray, List[np.ndarray]]]
+        prompts: Dict[str, Union[np.ndarray, List[np.ndarray], List[List[float]], List[int], List[List[int]]]],
     ):
-        """可视化点提示、框提示及SAM分割效果"""
         import matplotlib.pyplot as plt
         from matplotlib.patches import Rectangle
 
         image = cv2.imread(image_path)
         if image is None:
-            raise ValueError("无法加载图像")
-        
+            raise ValueError(f"Failed to load image from {image_path}")
         image = cv2.cvtColor(image, cv2.COLOR_BGR2RGB)
-        
-        # 创建子图：原始图 + 掩码 + 提示可视化 + SAM预测结果
+
+        points = np.asarray(prompts.get("points", []), dtype=np.float32).reshape(-1, 2)
+        labels = np.asarray(prompts.get("labels", []), dtype=np.int64).reshape(-1)
+        candidate_bboxes = prompts.get("candidate_bboxes_xyxy", [])
+        prompt_bbox_xyxy = np.asarray(prompts.get("bbox_prompt_xyxy", []), dtype=np.float32).reshape(-1)
+
         fig, axes = plt.subplots(1, 4, figsize=(20, 5))
-        
-        # 子图1：原始图像
+
         axes[0].imshow(image)
         axes[0].set_title("Original Image")
         axes[0].axis("off")
-        
-        # 子图2：原始掩码
+
         mask = self.preprocess_mask(mask_path)
         axes[1].imshow(mask, cmap="gray")
-        axes[1].set_title("Multi-Instance Mask")
+        axes[1].set_title("Mask")
         axes[1].axis("off")
-        
-        # 子图3：点+框提示可视化
+
         axes[2].imshow(image)
-        # 绘制点提示（红=前景，蓝=背景）
-        points = prompts["points"]
-        labels = prompts["labels"]
         if len(points) > 0:
             fg_points = points[labels == 1]
             bg_points = points[labels == 0]
-            axes[2].scatter(fg_points[:, 0], fg_points[:, 1], color="red", s=50, label="Foreground")
-            axes[2].scatter(bg_points[:, 0], bg_points[:, 1], color="blue", s=50, label="Background")
-        # 绘制边界框（黄色）
-        bboxes = prompts["bboxes"]
-        for bbox in bboxes:
-            x1, y1, x2, y2 = bbox
-            rect = Rectangle((x1, y1), x2 - x1, y2 - y1, fill=False, color="yellow", linewidth=2)
+            if len(fg_points) > 0:
+                axes[2].scatter(fg_points[:, 0], fg_points[:, 1], color="red", s=50, label="Foreground")
+            if len(bg_points) > 0:
+                axes[2].scatter(bg_points[:, 0], bg_points[:, 1], color="blue", s=50, label="Background")
+
+        for bbox in candidate_bboxes:
+            x1, y1, x2, y2 = bbox # type: ignore
+            rect = Rectangle((x1, y1), x2 - x1, y2 - y1, fill=False, color="yellow", linewidth=1.5)
             axes[2].add_patch(rect)
-        axes[2].set_title("Points + BBoxes Prompts")
+
+        if prompt_bbox_xyxy.size == 4:
+            x1, y1, x2, y2 = prompt_bbox_xyxy.tolist()
+            rect = Rectangle((x1, y1), x2 - x1, y2 - y1, fill=False, color="lime", linewidth=2)
+            axes[2].add_patch(rect)
+
+        axes[2].set_title("Prompts")
         axes[2].legend(loc="upper right")
         axes[2].axis("off")
-        
-        # 子图4：SAM预测结果（融合点+框提示）
+
         axes[3].imshow(image)
-        # 重新加载图像并预测
         self.sam_predictor.set_image(image)
         masks, iou_scores, _ = self.sam_predictor.predict(
             point_coords=points if len(points) > 0 else None,
             point_labels=labels if len(labels) > 0 else None,
-            box=bboxes[0] if len(bboxes) > 0 else None,  # 选第一个框作为主要框提示
-            multimask_output=False
+            box=prompt_bbox_xyxy if prompt_bbox_xyxy.size == 4 else None,
+            multimask_output=False,
         )
         axes[3].imshow(masks[0], alpha=0.5, cmap="jet")
         axes[3].set_title(f"SAM Prediction (IoU: {iou_scores[0]:.2f})")
         axes[3].axis("off")
-        
+
         plt.tight_layout()
-        # plt.savefig("prompts_result.png", dpi=150, bbox_inches="tight")
         plt.show()
+        self.sam_predictor.reset_image()
 
-        self.sam_predictor.reset_image()  # 重置SAM预测器
 
-# -------------------------- 5. 测试示例 --------------------------
 if __name__ == "__main__":
-    import os
     import sys
-    sys.path.append('segment_anything')  # 添加sam文件夹到路径
-    from segment_anything import sam_model_registry, SamPredictor # type: ignore
-    # 替换为你的多实例图像/掩码路径
+
+    sys.path.append("segment_anything")
+    from segment_anything import SamPredictor, sam_model_registry  # type: ignore
+
     IMAGE_PATH = "D:/Download/CodeSpace/SAM_Road_diseases/source/essence_data/AEL/images/AEL_0001.jpg"
     MASK_PATH = "D:/Download/CodeSpace/SAM_Road_diseases/source/essence_data/AEL/masks/AEL_0001.png"
-
     CHECKPOINTS_PATH = "D:/Download/CodeSpace/GitFiles/sam_for_road_diseases/finetune/runs/sam_b1/checkpoints/best_model2.pth"
 
-    sam_model = sam_model_registry["vit_b"](checkpoint=CHECKPOINTS_PATH)  
+    sam_model = sam_model_registry["vit_b"](checkpoint=CHECKPOINTS_PATH)
     sam_predictor = SamPredictor(sam_model)
-
     prompt_predictor = PromptPredictor(sam_model, sam_predictor)
 
-    # 生成高质量提示（点+框）
     prompts = prompt_predictor.generate_high_quality_prompts(
         image_path=IMAGE_PATH,
         mask_path=MASK_PATH,
-        fg_sample_num=100,    # 前景候选点采样数
-        bg_sample_num=50,     # 背景候选点采样数
-        top_k_fg=5,           # 筛选5个高质量前景点
-        top_k_bg=2,           # 筛选2个高质量背景点
-        num_single_bboxes=3,  # 生成3个单实例框
-        num_aggregate_bboxes=2,# 生成2个多实例聚合框
-        min_area_threshold=200 # 过滤小噪声实例
+        fg_sample_num=100,
+        bg_sample_num=50,
+        top_k_fg=5,
+        top_k_bg=2,
+        num_single_bboxes=3,
+        num_aggregate_bboxes=2,
+        min_area_threshold=200,
     )
-    
-    # 打印结果
-    print("="*50)
-    print(f"生成的高质量点提示：")
-    print(f"  前景点坐标（label=1）：{prompts['points'][prompts['labels'] == 1]}")
-    print(f"  背景点坐标（label=0）：{prompts['points'][prompts['labels'] == 0]}")
-    print("\n生成的多粒度边界框（XYXY）：")
-    for i, bbox in enumerate(prompts["bboxes"]):
-        print(f"  框{i+1}：{bbox}")
-    print("="*50)
-    
-    # 可视化结果
-    prompt_predictor.visualize_prompts(IMAGE_PATH, MASK_PATH, prompts)
+
+    print("=" * 50)
+    print("Generated point prompts:")
+    points = np.asarray(prompts["points"], dtype=np.float32).reshape(-1, 2)
+    labels = np.asarray(prompts["labels"], dtype=np.int64).reshape(-1)
+    print(f"  Foreground points: {points[labels == 1]}")
+    print(f"  Background points: {points[labels == 0]}")
+    print(f"  Prompt bbox (COCO): {prompts['bbox_prompt']}")
+    print(f"  Prompt bbox (XYXY): {prompts['bbox_prompt_xyxy']}")
+    print(f"  Candidate bboxes (XYXY): {prompts['candidate_bboxes_xyxy']}")
+    print("=" * 50)
+
+    # prompt_predictor.visualize_prompts(IMAGE_PATH, MASK_PATH, prompts)

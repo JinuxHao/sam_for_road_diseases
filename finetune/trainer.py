@@ -13,11 +13,14 @@ from typing import Any, Dict, Optional, Tuple, Protocol, Iterable
 import numpy as np
 import torch
 import torch.optim as optim
-import torch.nn.functional as F
 from torch.utils.tensorboard.writer import SummaryWriter
 from tqdm import tqdm
 
 from ReifineHead import RefineHead
+import sys
+sys.path.append(os.path.dirname(os.path.abspath(__file__))) # 添加当前目录到系统
+from clDice import clDice_loss
+
 
 # 静态检查模块
 class _PromptEncoderLike(Protocol):
@@ -71,7 +74,7 @@ class _SAMLikeModel(Protocol):
 
 # 训练器类
 class SAMTrainer:
-    def __init__(self, sam_model: _SAMLikeModel, refine_head: RefineHead, config: Dict[str, Any]):
+    def __init__(self, sam_model, refine_head: RefineHead, config: Dict[str, Any]):
         """初始化训练器。
 
         Args:
@@ -85,24 +88,13 @@ class SAMTrainer:
 
         self.device = torch.device('cuda' if torch.cuda.is_available() else 'cpu')
         self.model.to(self.device)
+        self.refine_head.to(self.device)
 
-        # 融合头（refine head 不在 SAM 原模型里，需要单独管理 & 进 optimizer/checkpoint）
-        self.refine_head = RefineHead(img_emb_ch=256, mid_ch=64).to(self.device)
-
-        # 边界损失参数（兼容旧 config：没配就用默认值）
-        loss_cfg = self.config['loss'] if isinstance(self.config, dict) else {}
-        self.edge_loss_weight = float(loss_cfg['edge_loss_weight'])  # 0.0 可关闭
-        self.edge_boost = float(loss_cfg['edge_boost'])              # B1：边界加权 BCE
-        self.sobel_l1_weight = float(loss_cfg['sobel_l1_weight'])    # B2：Sobel/L1 对齐
-
-        # 动态 pos_weight 上限（用于 BCE）
-        self.pos_weight_max = float(loss_cfg['pos_weight_max']) if 'pos_weight_max' in loss_cfg else 20.0
+        # 损失参数
 
         # 冻结/解冻（只训练 mask_decoder + refine_head；image_encoder 按配置冻结）
         self.freeze_parameters()
 
-        # 损失
-        self.criterion = self.total_loss
 
         # 目录
         os.makedirs(self.config['train']['checkpoint_dir'], exist_ok=True)
@@ -174,6 +166,7 @@ class SAMTrainer:
         weight_decay = float(optimizer_config['weight_decay'])
 
         params = [p for p in self.model.parameters() if p.requires_grad] # 只优化需要训练的参数（SAM模型中）
+        params += [p for p in self.refine_head.parameters() if p.requires_grad] # 加上 refine head 的参数
 
         if opt_type == 'AdamW':
             self.optimizer = optim.AdamW(params, lr=lr, betas=betas, weight_decay=weight_decay)
@@ -214,8 +207,14 @@ class SAMTrainer:
             train_loss = self.train_epoch(train_loader)
 
             val_loss = 0.0
+            val_iou = 0.0
+            val_metrics = None
             if val_loader and (epoch + 1) % self.eval_interval == 0:
-                val_loss = self.validate(val_loader)
+                val_metrics = self.validate(val_loader)
+                val_loss = val_metrics['loss']
+                val_iou = val_metrics['iou']
+            
+            if val_metrics is None: raise ValueError("Validation metrics is None, check validate() method for issues.")
 
             if self.scheduler is not None:
                 self.scheduler.step()
@@ -224,19 +223,26 @@ class SAMTrainer:
 
             if val_loader and (epoch + 1) % self.eval_interval == 0:
                 self.writer.add_scalar('epoch/val_loss', val_loss, epoch)
+                self.writer.add_scalar('epoch/val_iou', val_metrics['iou'], epoch)
+                self.writer.add_scalar('epoch/val_precision', val_metrics['precision'], epoch)
+                self.writer.add_scalar('epoch/val_recall', val_metrics['recall'], epoch)
 
             print('\nEpoch Summary:')
             print(f'Train Loss: {train_loss:.4f}')
             if val_loader and (epoch + 1) % self.eval_interval == 0:
                 print(f'Val Loss: {val_loss:.4f}')
+                print(f"Val IoU: {val_metrics['iou']:.4f}")
+                print(f"Val Precision: {val_metrics['precision']:.4f}")
+                print(f"Val Recall: {val_metrics['recall']:.4f}")
 
             # 定期保存
             if (epoch + 1) % int(self.config['train']['save_interval']) == 0:
                 save_loss = val_loss if val_loader and (epoch + 1) % self.eval_interval == 0 else train_loss
                 self.save_checkpoint(epoch + 1, loss=save_loss, is_best=False)
 
-            # 保存 best：以 val_loss 为主
-            if val_loader and (epoch + 1) % self.eval_interval == 0 and val_loss < self.best_loss:
+            # 保存 best：仅按 val IoU
+            if val_loader and (epoch + 1) % self.eval_interval == 0 and val_iou > self.best_dice:
+                self.best_dice = float(val_iou)
                 self.best_loss = float(val_loss)
                 self.save_checkpoint(epoch + 1, loss=val_loss, is_best=True)
 
@@ -247,146 +253,77 @@ class SAMTrainer:
     # -------------------------
     # Metrics & Loss ：
     # -------------------------
-    # @staticmethod
-    # def Dice_loss(
-    #     pred_logits: torch.Tensor,
-    #     target: torch.Tensor,
-    #     weight_fg=None,
-    #     weight_bg=None,
-    #     smooth: float = 1e-6,
-    #     type: str = "soft",
-    # ) -> torch.Tensor:
-    #     """计算 Dice Loss，支持 hard 和 soft 两种版本，由 type 参数控制，默认为 soft
-        
-    #     Args:
-    #     pred_logits (torch.Tensor): 模型输出的 logits，形状为 [B, 1, H, W]。
-    #     target (torch.Tensor): 目标 mask，形状为 [B, 1, H, W]。
-    #     weight_fg (float): 前景 Dice 的权重，默认为 None。
-    #     weight_bg (float): 背景 Dice 的权重，默认为 None。
-    #     smooth (float): 平滑项，避免除零，默认为 1e-6。
-    #     type (str): "hard" 或 "soft"，控制使用 hard 二值化还是 soft 概率计算 Dice Loss，默认为 "soft"。
-    #     """
-
-    #     # 处理预测输入
-    #     pred = torch.sigmoid(pred_logits) # 将 logits 转换为概率
-    #     # 根据 type 选择 hard 或 soft 版本
-    #     pred_bin = None
-    #     if type == "hard":
-    #         # hard 版本：二值化预测，大于 0.5 的像素视为前景，<0.5 的视为背景
-    #         pred_bin = (pred > 0.5).float() 
-    #     else:
-    #         # soft 版本：直接使用概率值，不进行二值化
-    #         pred_bin = pred
-    #     pred_flat = pred_bin.contiguous().view(-1) # 展平预测结果以计算指标
-
-    #     # 处理目标输入
-    #     target = target.float() # 将目标 mask 转换为 float，确保与预测概率的类型一致
-    #     target_flat = target.contiguous().view(-1) # 展平目标结果以计算指标
-
-    #     if target_flat.sum() == 0: 
-    #         # 如果目标 mask 中没有前景像素，直接返回 Dice=1.0，表示完美匹配（因为预测也没有前景）
-    #         print("预测和目标都没有前景像素，Dice=1.0")
-    #         return torch.tensor(1.0, device=pred_logits.device)
-        
-    #     inter = (pred_flat * target_flat).sum() # 交集
-    #     union = pred_flat.sum() + target_flat.sum() # 并集（使用概率值而不是二值化结果）
-
-    #     score = (2.0 * inter + smooth) / (union + smooth) # 计算得到总的 Dice 系数
-
-    #     loss = 1.0 - score # Dice Loss 定义为 1 - Dice 系数
-    #     return loss
-
-
-    @staticmethod
-    def _sobel_kernels(device: torch.device, dtype: torch.dtype) -> Tuple[torch.Tensor, torch.Tensor]:
-        """返回 Sobel 卷积核，用于计算边界梯度。"""
-        kx = torch.tensor(
-            [[[-1, 0, 1],
-              [-2, 0, 2],
-              [-1, 0, 1]]],
-            device=device,
-            dtype=dtype,
-        ).unsqueeze(0)  # [1,1,3,3]
-        ky = torch.tensor(
-            [[[-1, -2, -1],
-              [ 0,  0,  0],
-              [ 1,  2,  1]]],
-            device=device,
-            dtype=dtype,
-        ).unsqueeze(0)
-        return kx, ky
-
-    @classmethod
-    def _sobel_grad_mag(cls, x: torch.Tensor) -> torch.Tensor:
-        """ 计算输入 x 的 Sobel 梯度幅值，适用于边界损失中的边界对齐项。
-        Args:
-        x: [B,1,H,W] -> grad magnitude [B,1,H,W]
+    def bce_loss(self, pred, target):
         """
-        kx, ky = cls._sobel_kernels(x.device, x.dtype)
-        gx = F.conv2d(x, kx, padding=1)
-        gy = F.conv2d(x, ky, padding=1)
-        return torch.sqrt(gx * gx + gy * gy + 1e-12)
+        BCEWithLogitsLoss（适用于二值分割，输入为 logits，内部会 sigmoid 转概率后计算）
+        """
+        return torch.nn.functional.binary_cross_entropy_with_logits(
+            pred,
+            target.float())
 
-    def edge_loss(self, logits: torch.Tensor, target: torch.Tensor) -> torch.Tensor:
-        """边界损失：B1(边界加权 BCE) + B2(Sobel/L1 边界对齐)。都在 1024x1024 上计算。"""
+    def tversky_loss(self, pred, target, smooth=1e-4):
+        """
+        Tversky Loss（适用于前景稀疏、需要控制 FP/FN 权衡的二值分割）
+        输入为 logits，内部会 sigmoid 转概率后计算。
+        Tversky Loss 是 Dice Loss 的推广，通过 alpha/beta 参数控制 FP/F
+        """
+        alpha = 0.7
+        beta = 0.3
+        pred = torch.sigmoid(pred)
 
-        tgt = target.float()
+        pred_flat = pred.view(-1)
+        target_flat = target.view(-1)
 
-        # B1：根据 GT 的边界区域提高权重
-        with torch.no_grad():
-            # 形态学梯度：maxpool - minpool
-            dil = F.max_pool2d(tgt, kernel_size=3, stride=1, padding=1) # 膨胀
-            ero = -F.max_pool2d(-tgt, kernel_size=3, stride=1, padding=1) # 腐蚀
-            edge = (dil - ero).clamp(0, 1)  # [B,1,H,W] # 边缘
-            w = 1.0 + edge * float(self.edge_boost) # 边缘权重
+        tp = (pred_flat * target_flat).sum()
+        fp = (pred_flat * (1 - target_flat)).sum()
+        fn = ((1 - pred_flat) * target_flat).sum()
 
-        bce_pix = F.binary_cross_entropy_with_logits(logits, tgt, reduction='none')
-        loss_b1 = (bce_pix * w).mean()
+        tversky = (tp + smooth) / (
+            tp + alpha * fp + beta * fn + smooth
+        )
+        return 1 - tversky
 
-        # B2：Sobel/L1 对齐（预测概率 vs GT）
-        prob = torch.sigmoid(logits)
-        grad_p = self._sobel_grad_mag(prob)
-        grad_t = self._sobel_grad_mag(tgt)
-        loss_b2 = F.l1_loss(grad_p, grad_t)
 
-        return loss_b1 + float(self.sobel_l1_weight) * loss_b2
+    def total_loss(self, pred, target):
+        bce_loss = self.bce_loss(pred, target)
+        cldice_loss = clDice_loss(pred, target)
+        tversky_loss = self.tversky_loss(pred, target)
+
+        total_loss = (
+            0.4 * bce_loss +
+            0.3 * cldice_loss +
+            0.3 * tversky_loss
+        )
+
+        return total_loss
 
     @staticmethod
-    def focal_loss(logits: torch.Tensor, target: torch.Tensor, alpha: float = 0.8, gamma: float = 2.0) -> torch.Tensor:
-        """计算 Focal Loss，适用于前景/背景不平衡的情况。"""
-        target_f = target.float()
+    def compute_segmentation_metrics(
+        logits: torch.Tensor,
+        target: torch.Tensor,
+        threshold: float = 0.5,
+    ) -> Dict[str, float]:
         prob = torch.sigmoid(logits)
+        pred = (prob > threshold).float()
+        target = target.float()
 
-        pt = prob * target_f + (1 - prob) * (1 - target_f)
-        focal_weight = alpha * target_f + (1 - alpha) * (1 - target_f)
-        loss = -focal_weight * (1 - pt).pow(gamma) * torch.log(pt + 1e-8)
-        return loss.mean()
+        pred_flat = pred.view(pred.size(0), -1)
+        target_flat = target.view(target.size(0), -1)
 
-    @staticmethod
-    def iou_loss(logits: torch.Tensor, target: torch.Tensor, smooth: float = 1e-6) -> torch.Tensor:
-        """计算 IoU Loss"""
-        prob = torch.sigmoid(logits) # 将 logits 转换为概率
-        prob_flat = prob.contiguous().view(-1) # 展平预测结果以计算指标
-        tgt_flat = target.contiguous().view(-1).float() # 展平目标结果以计算指标，并转换为 float
+        tp = (pred_flat * target_flat).sum(dim=1)
+        fp = (pred_flat * (1 - target_flat)).sum(dim=1)
+        fn = ((1 - pred_flat) * target_flat).sum(dim=1)
 
-        inter = (prob_flat * tgt_flat).sum() # 交集
-        union = prob_flat.sum() + tgt_flat.sum() - inter # 并集（使用概率值而不是二值化结果）
+        eps = 1e-7
+        iou = (tp + eps) / (tp + fp + fn + eps)
+        precision = (tp + eps) / (tp + fp + eps)
+        recall = (tp + eps) / (tp + fn + eps)
 
-        iou = (inter + smooth) / (union + smooth)
-        return 1.0 - iou
-
-    def total_loss(self, logits: torch.Tensor, target: torch.Tensor) -> torch.Tensor:
-        iou_w, focal_w = 0.6, 0.4  # 各损失的权重，可以根据需要调整
-        edge_w = self.edge_loss_weight
-
-        # dl = self.Dice_loss(logits, target, type="soft")
-        fl = self.focal_loss(logits, target)
-        il = self.iou_loss(logits, target)
-
-        base = fl * focal_w + il * iou_w
-        edge = self.edge_loss(logits, target) * edge_w
-
-        return base + edge
+        return {
+            'iou': float(iou.mean().item()),
+            'precision': float(precision.mean().item()),
+            'recall': float(recall.mean().item()),
+        }
 
     # -------------------------
     # Prompt sanitize & forward：提示输入对齐 SAM prompt_encoder，前向过程统一处理输入并返回 logits 和 gt_mask
@@ -475,6 +412,7 @@ class SAMTrainer:
             'optimizer_state_dict': self.optimizer.state_dict() if getattr(self, 'optimizer', None) else None,
             'scheduler_state_dict': self.scheduler.state_dict() if self.scheduler is not None else None,
             'loss': float(loss) if loss is not None else None,
+            'best_iou': float(self.best_dice),
             'config': self.config,
         }
         torch.save(payload, ckpt_path)
@@ -512,12 +450,14 @@ class SAMTrainer:
 
         self.current_epoch = int(checkpoint['epoch'])
         # 兼容历史字段
-        if checkpoint['dice_hard'] is not None:
+        if checkpoint.get('best_iou') is not None:
+            self.best_dice = float(checkpoint['best_iou'])
+        elif checkpoint.get('dice_hard') is not None:
             self.best_dice = float(checkpoint['dice_hard'])
-        elif checkpoint['dice_fg'] is not None:
+        elif checkpoint.get('dice_fg') is not None:
             self.best_dice = float(checkpoint['dice_fg'])
 
-        if checkpoint['loss'] is not None:
+        if checkpoint.get('loss') is not None:
             self.best_loss = float(checkpoint['loss'])
 
         print(f'Resumed from epoch={self.current_epoch}, best_dice={self.best_dice:.4f}')
@@ -527,34 +467,23 @@ class SAMTrainer:
     # Train / Val / Test
     # -------------------------
     def train_epoch(self, train_loader) -> float:
-        # self.model.train()
-        # self.refine_head.train()
-
         total_loss = 0.0
-        # total_dice_hard = 0.0
 
         pbar = tqdm(train_loader, desc=f"Epoch {self.current_epoch + 1}")
         for batch_idx, batch in enumerate(pbar):
             logits, gt_mask = self._forward_batch(batch)  # [B,1,1024,1024]
 
-            loss = self.criterion(logits, gt_mask)
+            loss = self.total_loss(logits, gt_mask)
 
             self.optimizer.zero_grad()
             loss.backward()
             self.optimizer.step()
 
-            # with torch.no_grad():
-            #     # 训练过程中计算 hard Dice 以监控指标（不参与反向传播）
-            #     dice_loss_hard = self.Dice_loss(logits, gt_mask, type="hard")
-            #     dice_score_hard = 1.0 - dice_loss_hard
-
             total_loss += float(loss.item())
-            # total_dice_hard += float(dice_score_hard.item())
 
-            # 实时更新进度条显示当前 batch 的 loss、dice_hard 和 lr，方便监控训练过程
+            # 实时更新进度条显示当前 batch 的 loss和 lr，方便监控训练过程
             pbar.set_postfix(ordered_dict={
                 'loss': float(loss.item()),
-                # 'dice_hard': float(dice_score_hard.item()),
                 'lr': self.optimizer.param_groups[0]['lr'],
             })
 
@@ -562,38 +491,49 @@ class SAMTrainer:
             if batch_idx % int(self.config['train']['log_interval']) == 0:
                 step = self.current_epoch * len(train_loader) + batch_idx
                 self.writer.add_scalar('train/loss', float(loss.item()), step)
-                # self.writer.add_scalar('train/dice_hard', float(dice_score_hard.item()), step)
 
         n = max(1, len(train_loader)) # 计算有效的 batch 数
         avg_loss = total_loss / n
-        # avg_dice_hard = total_dice_hard / n
+
         return avg_loss
 
     @torch.no_grad()
-    def validate(self, val_loader) -> float:
+    def validate(self, val_loader) -> Dict[str, float]:
+        """在验证集上评估当前模型，返回损失与 IoU/Precision/Recall。"""
         self.model.eval()
         self.refine_head.eval()
 
         total_loss = 0.0
-        total_dice_hard = 0.0
+        total_iou = 0.0
+        total_precision = 0.0
+        total_recall = 0.0
 
         pbar = tqdm(val_loader, desc='Validation')
         for batch in pbar:
             logits, gt_mask = self._forward_batch(batch)
 
-            loss = self.criterion(logits, gt_mask)
-            # dice_hard = 1 - self.Dice_loss(logits, gt_mask, type="hard")
+            loss = self.total_loss(logits, gt_mask)
+            metrics = self.compute_segmentation_metrics(logits, gt_mask)
 
             total_loss += float(loss.item())
-            # total_dice_hard += float(dice_hard.item())
+            total_iou += metrics['iou']
+            total_precision += metrics['precision']
+            total_recall += metrics['recall']
 
             pbar.set_postfix({
                 'val_loss': float(loss.item()),
-                # 'val_dice_hard': float(dice_hard.item()),
+                'val_iou': metrics['iou'],
+                'val_prec': metrics['precision'],
+                'val_rec': metrics['recall'],
             })
 
         n = max(1, len(val_loader))
-        return total_loss / n
+        return {
+            'loss': total_loss / n,
+            'iou': total_iou / n,
+            'precision': total_precision / n,
+            'recall': total_recall / n,
+        }
 
     @torch.no_grad()
     def test(self, test_loader) -> float:
@@ -608,7 +548,7 @@ class SAMTrainer:
         for batch in pbar:
             logits, gt_mask = self._forward_batch(batch)
 
-            loss = self.criterion(logits, gt_mask)
+            loss = self.total_loss(logits, gt_mask)
             # dice_hard = 1 - self.Dice_loss(logits, gt_mask, type="hard")
 
             total_loss += float(loss.item())
@@ -629,7 +569,6 @@ class SAMTrainer:
                 'image_id': image_id,
                 'annotation_id': ann_id,
                 'loss': float(loss.item()),
-                # 'dice_hard': float(dice_hard.item()),
             })
 
         n = max(1, len(test_loader))

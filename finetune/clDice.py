@@ -2,12 +2,12 @@
 import torch
 import torch.nn.functional as F
 
-def soft_skeletonize(x, thresh_width=10):
+def soft_skeletonize(x, iterations=2):
     """
     可微分的软骨架化函数。
     Args:
         x: 输入张量，形状为 (B, 1, H, W)，值域为 [0, 1]
-        thresh_width: 控制骨架宽度的参数，值越大骨架越细
+        iterations: 迭代次数，控制骨架化的程度
     Returns:
         软骨架张量，形状与输入相同
     """
@@ -16,24 +16,28 @@ def soft_skeletonize(x, thresh_width=10):
     contour = torch.relu(torch.nn.functional.max_pool2d(
         min_pool_x, (3, 3), 1, 1) - min_pool_x)
     x = torch.relu(x - contour)
-    for _ in range(thresh_width):
+
+    for _ in range(iterations):
         min_pool_x = torch.nn.functional.max_pool2d(
             x * -1, (3, 3), 1, 1) * -1
         contour = torch.relu(torch.nn.functional.max_pool2d(
             min_pool_x, (3, 3), 1, 1) - min_pool_x)
         x = torch.relu(x - contour)
+
     return x
 
 def clDice_loss(pred, target, smooth=1e-7):
     """
     clDice损失函数。
     Args:
-        pred: 模型预测的概率图，形状为 ，值域为 
-        target: 真实标签，形状为 ，值域为 {0, 1}
+        pred: 模型预测的logits，形状为 (B, 1, H, W)，值域为实数
+        target: 真实标签，形状为 (B, 1, H, W)，值域为 {0, 1}
         smooth: 平滑项，防止除零错误
     Returns:
         clDice损失值（标量张量）
     """
+    pred = torch.sigmoid(pred)  # 将logits转换为概率
+
     # 确保输入为float32
     pred = pred.float()
     target = target.float()

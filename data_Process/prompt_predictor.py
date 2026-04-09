@@ -6,15 +6,14 @@ from typing import Dict, List, Tuple, Union
 
 class PromptPredictor:
     """
-    Generate point prompts and a single box prompt from an existing mask.
+    从现有掩码生成点提示和单个框提示。
 
-    Training alignment in this repo:
-    - Trainer ultimately feeds one point and one XYXY box into SAM.
-    - Dataset expects annotation["bbox"] to stay in COCO format [x, y, w, h].
-    - Dataset optionally reads annotation["bbox_prompt"] as the prompt box, also in COCO format.
+    本仓库中的训练对齐：
+    - 训练器最终向 SAM 提供多个点和一个 XYXY 框。
+    - 数据集期望 annotation["bbox"] 保持 COCO 格式 [x, y, w, h]。
+    - 数据集可选地读取 annotation["bbox_prompt"] 作为提示框，也使用 COCO 格式。
 
-    So this predictor keeps the training prompt as a single box aligned with the
-    full target mask, while retaining candidate XYXY boxes only for inspection.
+    因此，该预测器将训练提示保持为与完整目标掩码对齐的单个框，同时仅保留候选 XYXY 框以供检查。
     """
 
     def __init__(self, sam_model, SamPredictor):
@@ -73,6 +72,7 @@ class PromptPredictor:
         hard_bg_margin: int = 12,
         hard_bg_ratio: float = 0.7,
     ) -> Tuple[np.ndarray, np.ndarray]:
+        # 先基于 mask 采样候选点，后续再结合 image embeddings 做质量筛选。
         all_fg_coords = []
         for inst_mask in instance_masks:
             fg_coords = np.argwhere(inst_mask == 255)
@@ -87,6 +87,8 @@ class PromptPredictor:
             fg_sample = all_fg_coords[sample_idx].astype(np.float32)
         fg_labels = np.ones(len(fg_sample), dtype=np.int64)
 
+        # 背景候选点混合困难负样本和普通背景样本。
+        # 困难负样本靠近前景边界，更适合模拟真实交互里的纠错点。
         dist_transform = cv2.distanceTransform(255 - full_mask, cv2.DIST_L2, 5)
 
         hard_bg_coords = np.argwhere(
@@ -137,6 +139,7 @@ class PromptPredictor:
         return all_candidate_points, all_candidate_labels
 
     def get_point_embeddings(self, sam_predictor, points: np.ndarray) -> np.ndarray:
+        # 将原图坐标映射到 SAM 的 feature grid，并提取对应位置的 image embedding。
         image_embedding = sam_predictor.features
         embed_h, embed_w = image_embedding.shape[-2:]
         input_h, input_w = sam_predictor.input_size
@@ -159,6 +162,7 @@ class PromptPredictor:
 
     @staticmethod
     def _l2_normalize(x: np.ndarray, eps: float = 1e-6) -> np.ndarray:
+        """使用L2范数对特征进行归一化，添加小的epsilon以避免除零错误"""
         norm = np.linalg.norm(x, axis=-1, keepdims=True)
         return x / np.clip(norm, eps, None)
 
@@ -169,6 +173,7 @@ class PromptPredictor:
         candidate_labels: np.ndarray,
         full_mask: np.ndarray,
     ) -> np.ndarray:
+        """基于点的特征、与前景/背景原型的相似度、以及距离边界的深度，对候选点进行评分"""
         if len(candidate_points) == 0:
             return np.empty((0,), dtype=np.float32)
 
@@ -179,6 +184,8 @@ class PromptPredictor:
         fg_mask = candidate_labels == 1
         bg_mask = candidate_labels == 0
 
+        # 用 mask 已知的前景/背景候选点在 embedding 空间里构造原型：
+        # fg_proto = mean(E_fg_candidates), bg_proto = mean(E_bg_candidates)
         if fg_mask.sum() > 0:
             fg_proto = self._l2_normalize(point_embeddings[fg_mask].mean(axis=0, keepdims=True))[0]
         else:
@@ -189,6 +196,7 @@ class PromptPredictor:
         else:
             bg_proto = np.zeros((point_embeddings.shape[1],), dtype=np.float32)
 
+        # 用与前景/背景原型的相似度衡量点的“判别性”，不再只看显著性范数。
         sim_to_fg = point_embeddings_norm @ fg_proto
         sim_to_bg = point_embeddings_norm @ bg_proto
 
@@ -208,6 +216,8 @@ class PromptPredictor:
 
         scores = np.zeros((len(candidate_points),), dtype=np.float32)
         if fg_mask.sum() > 0:
+            # 前景点分数近似：
+            # score_fg = sim(e, fg_proto) - sim(e, bg_proto) + interior_bonus
             scores[fg_mask] = (
                 0.55 * sim_to_fg[fg_mask]
                 - 0.20 * sim_to_bg[fg_mask]
@@ -217,6 +227,9 @@ class PromptPredictor:
 
         if bg_mask.sum() > 0:
             boundary_hardness = 1.0 - bg_depth[bg_mask]
+            # 背景点故意保留“像前景”的困难样本，增强纠错能力。
+            # 这里近似：
+            # score_bg = sim(e, fg_proto) + boundary_bonus + confusion_bonus
             scores[bg_mask] = (
                 0.35 * sim_to_bg[bg_mask]
                 + 0.35 * sim_to_fg[bg_mask]
@@ -232,6 +245,7 @@ class PromptPredictor:
         top_k: int,
         min_distance: float,
     ) -> np.ndarray:
+        # 按分数贪心选点，并强制最小间距，避免高分点过度集中在局部。
         if len(points) == 0 or top_k <= 0:
             return np.empty((0,), dtype=np.int64)
 
@@ -288,6 +302,7 @@ class PromptPredictor:
         if fg_mask.sum() > 0:
             fg_scores = point_scores[fg_mask]
             fg_points = candidate_points[fg_mask]
+            # 前景点既要高分，也要尽量分散，覆盖目标不同区域。
             top_fg_idx = self.select_diverse_points(
                 points=fg_points,
                 scores=fg_scores,
@@ -300,6 +315,7 @@ class PromptPredictor:
         if bg_mask.sum() > 0:
             bg_scores = point_scores[bg_mask]
             bg_points = candidate_points[bg_mask]
+            # 背景点同样做去冗余，避免多个困难负点都贴在同一处边界。
             top_bg_idx = self.select_diverse_points(
                 points=bg_points,
                 scores=bg_scores,
@@ -327,6 +343,7 @@ class PromptPredictor:
         num_single_bboxes: int = 3,
         num_aggregate_bboxes: int = 2,
     ) -> List[List[int]]:
+        """从轮廓生成多个不同粒度的候选框，包括单个实例框和聚合框"""
         all_bboxes: List[np.ndarray] = []
         h, w = image_shape[:2]
 
@@ -359,6 +376,7 @@ class PromptPredictor:
 
     @staticmethod
     def xyxy_to_coco(bbox_xyxy: Union[np.ndarray, List[float], Tuple[float, float, float, float]]) -> List[int]:
+        """将XYXY格式的边界框转换为COCO格式的边界框 [x, y, w, h]"""
         bbox = np.asarray(bbox_xyxy, dtype=np.float32).reshape(-1)
         if bbox.size != 4:
             return [0, 0, 1, 1]

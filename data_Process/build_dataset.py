@@ -4,7 +4,6 @@ import os
 import shutil
 import sys
 from typing import Any, Dict, List, Optional, Sequence
-
 import numpy as np
 import tqdm
 from PIL import Image
@@ -74,6 +73,8 @@ def build_coco_annotation(
                 point_coords.append([float(neg_point[1]), float(neg_point[0])])
                 point_labels.append(0)
     else:
+        # prompts 已经在 prompt_predictor 里通过 mask + image embeddings 生成，
+        # 这里直接写入 annotation，供后续 Dataset/Trainer 读取。
         point_coords = to_python_list(prompts.get("points", []))
         point_labels = [int(v) for v in to_python_list(prompts.get("labels", []))]
         bbox_prompt_raw = to_python_list(prompts.get("bbox_prompt", coco_bbox))

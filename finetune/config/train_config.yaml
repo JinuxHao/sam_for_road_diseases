@@ -1,17 +1,17 @@
 # 数据配置
 data:
-  image_dir: "D:\\Download\\CodeSpace\\SAM_Road_diseases\\dataset_with_prompt"
+  image_dir: "dataset_with_prompt"
   annotations:
-    train: "D:\\Download\\CodeSpace\\SAM_Road_diseases\\dataset_with_prompt\\annotations\\train.json"
-    val: "D:\\Download\\CodeSpace\\SAM_Road_diseases\\dataset_with_prompt\\annotations\\val.json"
-    test: "D:\\Download\\CodeSpace\\SAM_Road_diseases\\dataset_with_prompt\\annotations\\test.json"
-  batch_size: 16
-  num_workers: 10
+    train: "dataset_with_prompt/annotations/train.json"
+    val: "dataset_with_prompt/annotations/val.json"
+    test: "dataset_with_prompt/annotations/test.json"
+  batch_size: 8
+  num_workers: 4
   image_size: 1024
   
 # 模型配置
 model:
-  checkpoint: "finetune/vit_model/sam_vit_b_01ec64.pth"
+  checkpoint: "sam_for_road_diseases/finetune/vit_model/sam_vit_b_01ec64.pth"
   model_type: "vit_b"
   freeze:
     image_encoder: true
@@ -25,14 +25,14 @@ train:
   save_interval: 10 # 每 10 个 epoch 保存一次模型
   log_interval: 5  # 每 5 个记录一次日志
   eval_interval: 1  # 每 1 个 epoch 评估一次
-  checkpoint_dir: "finetune/runs/checkpoints"
-  log_dir: "finetune/runs/logs"
+  checkpoint_dir: "sam_for_road_diseases/finetune/runs/checkpoints"
+  log_dir: "sam_for_road_diseases/finetune/runs/logs"
 
 
 # 优化器
 optimizer:
   type: "AdamW"
-  learning_rate: 1e-5
+  learning_rate: 1e-4
   weight_decay: 1e-4 # 权重衰减
   betas: [0.9, 0.999] # AdamW 的 beta 参数
   
@@ -45,7 +45,7 @@ scheduler:
   # min_lr: 1e-5 # 最小学习率
 
   type: "cosine"
-  min_lr: 1e-6 # 最小学习率
-  eta_min: 1e-6 
+  min_lr: 1e-5 # 最小学习率
+  eta_min: 1e-5 # 余弦退火的最小学习率 
   last_epoch: -1 # 从头开始训练
 

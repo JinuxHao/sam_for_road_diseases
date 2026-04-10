@@ -2,7 +2,7 @@
 import torch
 import torch.nn.functional as F
 
-def soft_skeletonize(x, iterations=2):
+def soft_skeletonize(x, iterations=3):
     """
     可微分的软骨架化函数。
     Args:
@@ -26,7 +26,7 @@ def soft_skeletonize(x, iterations=2):
 
     return x
 
-def clDice_loss(pred, target, smooth=1e-7):
+def clDice_loss(pred, target, smooth=1e-7, reduction: str = "mean"):
     """
     clDice损失函数。
     Args:
@@ -34,7 +34,9 @@ def clDice_loss(pred, target, smooth=1e-7):
         target: 真实标签，形状为 (B, 1, H, W)，值域为 {0, 1}
         smooth: 平滑项，防止除零错误
     Returns:
-        clDice损失值（标量张量）
+        clDice损失值。
+        - reduction='mean': 标量张量（默认，保持训练侧行为不变）
+        - reduction='none': shape=(B,) 的张量，每个样本一个损失
     """
     pred = torch.sigmoid(pred)  # 将logits转换为概率
 
@@ -58,6 +60,10 @@ def clDice_loss(pred, target, smooth=1e-7):
     
     # clDice是两个Dice的调和平均
     cl_dice = (2 * dice_skeleton * dice_mask) / (dice_skeleton + dice_mask + smooth)
-    
+
     # 返回损失（1 - clDice）
-    return 1 - cl_dice.mean()
+    if reduction == "mean":
+        return 1 - cl_dice.mean()
+    if reduction == "none":
+        return 1 - cl_dice
+    raise ValueError(f"Unsupported reduction: {reduction}")

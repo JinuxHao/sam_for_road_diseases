@@ -23,8 +23,9 @@ sys.path.insert(1, segment_anything_dir)
 
 from segment_anything import sam_model_registry # type: ignore
 from Dataset import SAMDataset
-from ReifineHead import RefineHead
+from clDice import clDice_loss  # 导入 clDice 指标计算函数
 from finetune.sam_infer import sam_forward_batch
+from crack_hq_decoder import upgrade_sam_mask_decoder
 
 
 
@@ -38,6 +39,7 @@ class SampleMetrics:
     image_id: str
     iou: float = 0.0
     dice: float = 0.0
+    cldice: float = 0.0
     precision: float = 0.0 # TP / (TP + FP)
     recall: float = 0.0 # TP / (TP + FN)
     f1: float = 0.0 # 2 * (Precision * Recall) / (Precision + Recall)
@@ -57,6 +59,8 @@ class EvaluationReport:
     std_iou: float = 0.0
     mean_dice: float = 0.0
     std_dice: float = 0.0
+    mean_cldice: float = 0.0
+    std_cldice: float = 0.0
     mean_precision: float = 0.0
     std_precision: float = 0.0
     mean_recall: float = 0.0
@@ -124,7 +128,6 @@ def sam_forward(
     batch: Dict,
     device: torch.device,
     use_prompt_from_batch: bool = True,
-    refine_head: Optional[torch.nn.Module] = None,
 ) -> torch.Tensor:
     """
     对一个 batch 执行 SAM 前向推理，返回二值掩码张量。
@@ -156,7 +159,6 @@ def sam_forward(
         point_coords=point_coords,
         point_labels=point_labels,
         boxes=boxes,
-        refine_head=refine_head,
         # 评测在 resize 后空间进行，保持输出与 gt 同尺寸
         input_size=tuple(images.shape[-2:]),
         original_size=tuple(images.shape[-2:]),
@@ -256,7 +258,7 @@ def plot_metrics_distribution(all_metrics: List[SampleMetrics], save_path: str,
     """绘制各指标的分布直方图"""
 
     metric_names = ["iou", "dice", "precision", "recall", 
-                    "f1", "specificity", "accuracy"]
+                    "f1", "specificity", "accuracy", "cldice"]
     values = {m: [getattr(s, m) for s in all_metrics] for m in metric_names}
 
     fig, axes = plt.subplots(2, 4, figsize=(20, 8))
@@ -269,7 +271,8 @@ def plot_metrics_distribution(all_metrics: List[SampleMetrics], save_path: str,
         ax.hist(vals, bins=20, color=colors[i % len(colors)], edgecolor="white", alpha=0.85)
         ax.axvline(np.mean(vals), color="red", linestyle="--", linewidth=1.5,
                    label=f"Mean={np.mean(vals):.3f}")
-        ax.set_title(name.upper().replace("_", " "), fontweight="bold")
+        title = "clDice" if name == "cldice" else name.upper().replace("_", " ")
+        ax.set_title(title, fontweight="bold")
         ax.set_xlabel("Score")
         ax.set_ylabel("Count")
         ax.legend(fontsize=8)
@@ -330,7 +333,6 @@ def evaluate(
     sam_model,
     test_loader,
     device: Union[str, torch.device],
-    refine_head_dict: Optional[Dict] = None,
     model_name: str = "SAM",
     dataset_name: str = "test_dataset",
     output_dir: Union[str, Path] = "eval_results",
@@ -376,14 +378,6 @@ def evaluate(
     vis_count = 0
     global_idx = 0
 
-    # 依情况加载 refine head 权重（如果提供）
-    refine_head = None
-    if refine_head_dict is not None:
-        refine_head = RefineHead()
-        refine_head.load_state_dict(refine_head_dict)
-        refine_head = refine_head.to(device)
-        refine_head.eval()
-
     print(f"\n{'='*60}")
     print(f"  开始评估: {model_name}")
     print(f"  数据集:   {dataset_name}")
@@ -395,13 +389,22 @@ def evaluate(
             # ── 前向推理 ──
             pred_masks = sam_forward(
                 sam_model, batch, device, 
-                use_prompt_from_batch, refine_head=refine_head
+                use_prompt_from_batch
             )   # (B, H, W) bool tensor
+            pred_masks = pred_masks.to(device)
 
             gt_masks = batch["mask"].to(device)    # (B, 1, H, W) 或 (B, H, W)
             if gt_masks.ndim == 4:
                 gt_masks = gt_masks.squeeze(1)      # → (B, H, W)
             gt_masks = gt_masks.bool() # 确保为 bool 类型
+
+            # ── clDice：按 batch 在 GPU 一次性算完（避免逐图 CPU 计算） ──
+            # clDice_loss 输入为 logits，这里将二值 mask 映射为稳定的伪 logits：0->-10, 1->+10
+            pred01 = pred_masks.float().unsqueeze(1)  # (B,1,H,W)
+            gt01 = gt_masks.float().unsqueeze(1)      # (B,1,H,W)
+            pred_logits = (pred01 * 2.0 - 1.0) * 10.0
+            cldice_loss_vec = clDice_loss(pred_logits, gt01, reduction="none")  # (B,)
+            cldice_scores = (1.0 - cldice_loss_vec)  # (B,)
 
             image_ids = batch.get("image_id", [f"img_{global_idx + i}" for i in range(pred_masks.shape[0])])
 
@@ -412,6 +415,7 @@ def evaluate(
                 image_id = image_ids[i] if i < len(image_ids) else f"img_{global_idx}"
 
                 metrics = compute_all_metrics(pred_np, gt_np, image_id=str(image_id))
+                metrics.cldice = float(cldice_scores[i].item())
                 all_metrics.append(metrics)
 
                 if verbose:
@@ -458,6 +462,7 @@ def evaluate(
     for attr, (mean_field, std_field) in {
         "iou":          ("mean_iou",          "std_iou"),
         "dice":         ("mean_dice",         "std_dice"),
+        "cldice":       ("mean_cldice",       "std_cldice"),
         "precision":    ("mean_precision",    "std_precision"),
         "recall":       ("mean_recall",       "std_recall"),
         "f1":           ("mean_f1",           "std_f1"),
@@ -477,6 +482,7 @@ def evaluate(
     rows = [
         ("IoU",          report.mean_iou,          report.std_iou),
         ("Dice",         report.mean_dice,         report.std_dice),
+        ("clDice",       report.mean_cldice,       report.std_cldice),
         ("Precision",    report.mean_precision,    report.std_precision),
         ("Recall",       report.mean_recall,       report.std_recall),
         ("F1",           report.mean_f1,           report.std_f1),
@@ -587,28 +593,29 @@ def compare_models(
 # 模型加载与数据准备
 # ────────────────────────────────────────────────────────────────────────────
 def load_model(config):
-    """加载SAM模型"""
+    """加载 SAM 模型（支持 Trainer 保存的 checkpoint payload）。"""
     model_config = config['model']
-    checkpoint_path = model_config['checkpoint']
+    checkpoint_path = model_config.get('checkpoint', None)
+    pretrained_path = model_config.get(
+        'pretrained_checkpoint',
+        'sam_for_road_diseases/finetune/vit_model/sam_vit_b_01ec64.pth',
+    )
     map_location = torch.device("cuda") if torch.cuda.is_available() else torch.device("cpu")
-    checkpoint = torch.load(checkpoint_path, map_location=map_location)
     model_type = model_config['model_type']
-    refine_head_dict = None
-        
-    # 加载模型
-    basic_path = "pths/sam_vit_b_01ec64.pth" # 基础模型权重路径
-    sam_model = sam_model_registry[model_type](checkpoint=basic_path) # 先加载基本模型
-    
-    if isinstance(checkpoint, dict) and 'model_state_dict' not in checkpoint:
-        sam_model.load_state_dict(checkpoint, strict=False)
+
+    sam_model = sam_model_registry[model_type](checkpoint=pretrained_path)
+
+    # 先升级 decoder，再加载微调权重
+    sam_model = upgrade_sam_mask_decoder(sam_model)
+
+    if checkpoint_path:
+        checkpoint = torch.load(checkpoint_path, map_location=map_location)
+        state_dict = checkpoint['model_state_dict'] if isinstance(checkpoint, dict) and 'model_state_dict' in checkpoint else checkpoint
+        sam_model.load_state_dict(state_dict, strict=True)
+        print(f"Loaded fine-tuned weights from {checkpoint_path}")
     else:
-        sam_model.load_state_dict(checkpoint['model_state_dict'], strict=False)
-        refine_head_dict = checkpoint['refine_head_state_dict'] if 'refine_head_state_dict' in checkpoint else None
-        
-
-    print(f"Loaded SAM {model_type} from {checkpoint_path}")
-
-    return sam_model, refine_head_dict
+        print(f"Loaded pretrained weights from {pretrained_path}")
+    return sam_model
 
 
 def create_dataloader(config, sam_model):
@@ -625,7 +632,7 @@ def create_dataloader(config, sam_model):
         
     test_loader = DataLoader(
         test_dataset,
-        batch_size= 2, # 根据显存调整
+        batch_size= 4, # 根据显存调整
         shuffle=False, # 测试时不需要打乱
         num_workers=data_config['num_workers'],
         pin_memory=True
@@ -636,7 +643,9 @@ def create_dataloader(config, sam_model):
 
 if __name__ == "__main__":
     # 多个模型放置的文件夹
-    pth_dir = "pths"
+    pth_dir = "sam_for_road_diseases/finetune/runs/checkpoints"
+    if not os.path.exists(pth_dir):
+        pth_dir = "sam_for_road_diseases/finetune/runs"
     pth_files = [f for f in os.listdir(pth_dir) if f.endswith('.pth')]
 
     device = "cuda" if torch.cuda.is_available() else "cpu"
@@ -651,14 +660,15 @@ if __name__ == "__main__":
             "num_workers": 2
         },
         "model": {
-            "checkpoint": "pths/sam_vit_b_01ec64.pth",
-            "model_type": "vit_b"
+            "pretrained_checkpoint": "sam_for_road_diseases/finetune/vit_model/sam_vit_b_01ec64.pth",
+            "checkpoint": None,
+            "model_type": "vit_b",
         }
     }
 
 
     # 加载初始模型（用于 Dataset 读取 pixel_mean/std）
-    sam_model, _ = load_model(config)
+    sam_model = load_model(config)
 
     # 创建数据加载器
     test_loader = create_dataloader(config, sam_model)
@@ -676,18 +686,18 @@ if __name__ == "__main__":
                 "num_workers": 2
             },
             "model": {
-                "checkpoint": "pths/" + pth_file,
-                "model_type": "vit_b"
+                "pretrained_checkpoint": "sam_for_road_diseases/finetune/vit_model/sam_vit_b_01ec64.pth",
+                "checkpoint": pth_dir + "/" + pth_file,
+                "model_type": "vit_b",
             }
         }
-        sam_model , refine_head_dict = load_model(config)
+        sam_model = load_model(config)
 
         # ── 单模型评估 ──
         report = evaluate(
             sam_model=sam_model,
             test_loader=test_loader,
             device=device,
-            refine_head_dict=refine_head_dict,
             model_name=pth_file.replace('.pth', ''),
             dataset_name="crack_test",
             output_dir="pths/test_res",

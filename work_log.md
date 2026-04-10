@@ -37,3 +37,8 @@ RK：过程中遇到一些问题与疑惑：
 
 1. 在3.13版本基础上，将`masks = self.model.postprocess_masks()`替换为`masks = F.interpolate(masks, size=low_res_masks.shape[2:], mode='bilinear', align_corners=False)`，符合正常训练逻辑，且仍可有效训练。
 2. 搜索参考文献，发现了一个骨架感知的Centerline Dice（clDice）损失函数，适用于道路病害分割任务，考虑后续替代传统Dice损失函数。
+
+## 4.9
+
+1. 尝试了几个不同的损失函数组合，目前没有比sota更好的，记录参数如下：
+    0.25·dice_loss +0.25· bce_loss +0.25 · focal_loss +0.25 · cldice_loss

@@ -17,7 +17,7 @@ from PyQt6.QtCore import (
 # =============================================================================
 # 路径与参数设置
 SAM_PATH = "segment_anything"
-CHECKPOINTS_PATH = "finetune\\runs\\sam_b1\\checkpoints\\SOTA.pth"
+CHECKPOINTS_PATH = "finetune\\runs\\best_model.pth"
 MODEL_TYPE = "vit_b"
 # =============================================================================
 
@@ -26,47 +26,27 @@ PROJECT_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
 if PROJECT_ROOT not in sys.path:
     sys.path.insert(0, PROJECT_ROOT)
 
-from finetune.sam_infer import predict_refine_with_predictor
-
-
 # 集成本地训练好的SAM模型
 class DiseaseDetectionModel:
     def __init__(self, sam_checkpoint, model_type):
         #导入SAM相关模块
         sys.path.append(SAM_PATH)
         from segment_anything import sam_model_registry, SamPredictor #type: ignore
-        from finetune.ReifineHead import RefineHead
         
         self.model_type = model_type
         self.device = torch.device('cuda' if torch.cuda.is_available() else 'cpu')
 
-        # 先构建 SAM 结构：sam_model_registry 的 checkpoint 参数只接受“路径字符串”
-        # 这里优先使用 UI 顶部配置的基础权重（vit_model/*.pth）；若没有则退化为 sam_checkpoint
-        base_ckpt = os.path.join(PROJECT_ROOT, 'finetune', 'vit_model', 'sam_vit_b_01ec64.pth')
-        if not os.path.exists(base_ckpt):
-            base_ckpt = sam_checkpoint
-
-        self.sam = sam_model_registry[model_type](checkpoint=base_ckpt)
-
-        # 再加载微调权重（支持两种格式：完整 checkpoint dict / 纯 state_dict）
-        ckpt_obj = torch.load(sam_checkpoint, map_location='cpu')
-        if isinstance(ckpt_obj, dict) and 'model_state_dict' in ckpt_obj:
-            state = ckpt_obj['model_state_dict']
-        else:
-            state = ckpt_obj
-
-        self.sam.load_state_dict(state)
+        # 先用官方 SAM 权重初始化结构，再加载本项目 Trainer 保存的权重（payload['model_state_dict']）
+        pretrained_ckpt = os.path.join(PROJECT_ROOT, "finetune", "vit_model", "sam_vit_b_01ec64.pth")
+        self.sam = sam_model_registry[model_type](checkpoint=pretrained_ckpt)
+        if sam_checkpoint:
+            ckpt_path = sam_checkpoint if os.path.isabs(sam_checkpoint) else os.path.join(PROJECT_ROOT, sam_checkpoint)
+            payload = torch.load(ckpt_path, map_location=self.device)
+            state_dict = payload["model_state_dict"] if isinstance(payload, dict) and "model_state_dict" in payload else payload
+            self.sam.load_state_dict(state_dict, strict=False)
 
         self.sam.to(self.device)
-        self.sam.eval()
         self.predictor = SamPredictor(self.sam)
-
-        # RefineHead：训练时是独立模块，需要在推理时额外加载并调用
-        self.refine_head = None
-        if isinstance(ckpt_obj, dict) and ckpt_obj.get('refine_head_state_dict', None) is not None:
-            self.refine_head = RefineHead(img_emb_ch=256, mid_ch=64).to(self.device)
-            self.refine_head.load_state_dict(ckpt_obj['refine_head_state_dict'], strict=False)
-            self.refine_head.eval()
 
     # 图像检测操作
     def detect(self, image_path, box=None, points=None):
@@ -83,7 +63,7 @@ class DiseaseDetectionModel:
         if image is None:
             raise ValueError("无法读取图片")
         image_rgb = cv2.cvtColor(image, cv2.COLOR_BGR2RGB)
-        self.predictor.set_image(image_rgb) # 设置当前图像
+        self.predictor.set_image(image_rgb)
 
         input_box = None
         if box is not None:
@@ -98,29 +78,14 @@ class DiseaseDetectionModel:
             else:
                 point_coords, point_labels = None, None
 
-        # 若没有 RefineHead，则退化为原生 SamPredictor 预测
-        if self.refine_head is None:
-            masks, scores, _ = self.predictor.predict(
-                point_coords=point_coords,
-                point_labels=point_labels,
-                box=input_box,
-                multimask_output=True,
-            )
-            mask = masks[np.argmax(scores)]
-            return mask.astype(np.uint8)  # 0/1
-
-        # 利用 SamPredictor 做图像预处理+embedding缓存，并通过 helper：
-        # - points 自动补 batch 维度（prompt_encoder 期望 (B,N,2)/(B,N)）
-        # - refined logits 使用 sam.postprocess_masks 映射回原图尺寸
-
-        return predict_refine_with_predictor(
-            predictor=self.predictor,
-            refine_head=self.refine_head,
-            box_xyxy=input_box,
+        masks, scores, _ = self.predictor.predict(
             point_coords=point_coords,
             point_labels=point_labels,
-            device=self.device,
+            box=input_box,
+            multimask_output=True,
         )
+        mask = masks[np.argmax(scores)]
+        return mask.astype(np.uint8)  # 0/1
 
 
 # 图像显示与标注控件

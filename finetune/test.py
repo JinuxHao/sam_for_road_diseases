@@ -611,7 +611,7 @@ def load_model(config):
     if checkpoint_path:
         checkpoint = torch.load(checkpoint_path, map_location=map_location)
         state_dict = checkpoint['model_state_dict'] if isinstance(checkpoint, dict) and 'model_state_dict' in checkpoint else checkpoint
-        sam_model.load_state_dict(state_dict, strict=True)
+        sam_model.load_state_dict(state_dict, strict=False)
         print(f"Loaded fine-tuned weights from {checkpoint_path}")
     else:
         print(f"Loaded pretrained weights from {pretrained_path}")
@@ -633,9 +633,9 @@ def create_dataloader(config, sam_model):
     test_loader = DataLoader(
         test_dataset,
         batch_size= 4, # 根据显存调整
-        shuffle=False, # 测试时不需要打乱
+        shuffle=True, # 测试时的顺序，如果想固定顺序可以改为 False
         num_workers=data_config['num_workers'],
-        pin_memory=True
+        pin_memory=True # 根据系统和显卡情况调整，通常在使用 CUDA 时设置为 True 可以加速数据传输
     )
 
     return test_loader

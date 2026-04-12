@@ -88,17 +88,44 @@ def create_dataloaders(config,sam_model):
     return train_loader, val_loader, test_loader
 
 
+
 def load_model(config):
     """根据配置加载 SAM 模型，并升级为 CrackHQ decoder 版本。"""
     model_config = config['model']
+
     model_type = model_config.get('model_type', 'vit_b')
     ckpt_path = model_config['checkpoint']
 
-    sam_model = sam_model_registry[model_type](checkpoint=ckpt_path)
-    print(f'Loaded SAM weights from: {ckpt_path}')
+    payload = torch.load(ckpt_path, map_location='cuda' if torch.cuda.is_available() else 'cpu')
+    if 'model_state_dict' in payload:
+        state_dict = payload['model_state_dict']
+    else:
+        state_dict = payload
+        
+    has_hq = False
+    for key in state_dict.keys():
+        if key.startswith('mask_decoder.hq_'):
+            has_hq = True
+            break
 
-    # 把原始 mask decoder 替换成 CrackHQMaskDecoder
-    sam_model = upgrade_sam_mask_decoder(sam_model)
+    sam_model = sam_model_registry[model_type](checkpoint=None) # 先创建基础 SAM 模型，不加载权重
+
+    if has_hq:
+        sam_model = upgrade_sam_mask_decoder(sam_model, state_dict)
+        load_info = sam_model.load_state_dict(state_dict, strict=True)
+        print(f'Loaded HQ-decoder weights from: {ckpt_path}')
+    else:
+        load_info = sam_model.load_state_dict(state_dict, strict=True)
+        print(f'Loaded SAM weights from: {ckpt_path}')
+        sam_model = upgrade_sam_mask_decoder(sam_model)
+
+    if load_info.missing_keys or load_info.unexpected_keys:
+        print(
+            'Checkpoint load info - '
+            f'missing: {len(load_info.missing_keys)}, '
+            f'unexpected: {len(load_info.unexpected_keys)}'
+        )
+
     print('Upgraded SAM mask decoder to CrackHQMaskDecoder')
 
     return sam_model

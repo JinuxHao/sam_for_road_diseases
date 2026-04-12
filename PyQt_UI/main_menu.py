@@ -17,7 +17,7 @@ from PyQt6.QtCore import (
 # =============================================================================
 # 路径与参数设置
 SAM_PATH = "segment_anything"
-CHECKPOINTS_PATH = "finetune\\runs\\best_model.pth"
+CHECKPOINTS_PATH = "finetune/runs/checkpoint_epoch_50.pth"
 MODEL_TYPE = "vit_b"
 # =============================================================================
 
@@ -26,24 +26,92 @@ PROJECT_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
 if PROJECT_ROOT not in sys.path:
     sys.path.insert(0, PROJECT_ROOT)
 
+#导入SAM相关模块
+sys.path.append(SAM_PATH)
+from segment_anything import sam_model_registry, SamPredictor #type: ignore
+from finetune.crack_hq_decoder import upgrade_sam_mask_decoder
+
+def load_model(config):
+    """根据配置加载 SAM 模型，并升级为 CrackHQ decoder 版本。"""
+    model_config = config['model']
+
+    model_type = model_config.get('model_type', 'vit_b')
+    ckpt_path = model_config['checkpoint']
+
+    payload = torch.load(ckpt_path, map_location='cuda' if torch.cuda.is_available() else 'cpu')
+    if 'model_state_dict' in payload:
+        state_dict = payload['model_state_dict']
+    else:
+        state_dict = payload
+        
+    has_hq = False
+    for key in state_dict.keys():
+        if key.startswith('mask_decoder.hq_'):
+            has_hq = True
+            break
+
+    sam_model = sam_model_registry[model_type](checkpoint=None)
+
+    if has_hq:
+        sam_model = upgrade_sam_mask_decoder(sam_model)
+        load_info = sam_model.load_state_dict(state_dict, strict=False)
+        print(f'Loaded HQ-decoder weights from: {ckpt_path}')
+    else:
+        load_info = sam_model.load_state_dict(state_dict, strict=False)
+        print(f'Loaded SAM weights from: {ckpt_path}')
+        sam_model = upgrade_sam_mask_decoder(sam_model)
+
+    if load_info.missing_keys or load_info.unexpected_keys:
+        print(
+            'Checkpoint load info - '
+            f'missing: {len(load_info.missing_keys)}, '
+            f'unexpected: {len(load_info.unexpected_keys)}'
+        )
+
+    print('Upgraded SAM mask decoder to CrackHQMaskDecoder')
+
+    return sam_model
+
+
 # 集成本地训练好的SAM模型
 class DiseaseDetectionModel:
     def __init__(self, sam_checkpoint, model_type):
-        #导入SAM相关模块
-        sys.path.append(SAM_PATH)
-        from segment_anything import sam_model_registry, SamPredictor #type: ignore
         
         self.model_type = model_type
         self.device = torch.device('cuda' if torch.cuda.is_available() else 'cpu')
 
-        # 先用官方 SAM 权重初始化结构，再加载本项目 Trainer 保存的权重（payload['model_state_dict']）
-        pretrained_ckpt = os.path.join(PROJECT_ROOT, "finetune", "vit_model", "sam_vit_b_01ec64.pth")
-        self.sam = sam_model_registry[model_type](checkpoint=pretrained_ckpt)
+        original_sam = sam_model_registry[model_type](checkpoint=None) # 先不加载权重，获取原始模型结构
+
         if sam_checkpoint:
             ckpt_path = sam_checkpoint if os.path.isabs(sam_checkpoint) else os.path.join(PROJECT_ROOT, sam_checkpoint)
             payload = torch.load(ckpt_path, map_location=self.device)
             state_dict = payload["model_state_dict"] if isinstance(payload, dict) and "model_state_dict" in payload else payload
-            self.sam.load_state_dict(state_dict, strict=False)
+        else: raise ValueError("请提供SAM模型权重路径！")
+
+        has_hq = False
+        for key in state_dict.keys():
+            if key.startswith('mask_decoder.hq_'):
+                has_hq = True
+                break
+        if has_hq:
+            sam_model = upgrade_sam_mask_decoder(original_sam)
+            load_info = sam_model.load_state_dict(state_dict, strict=False)
+            print(f'Loaded HQ-decoder weights from: {ckpt_path}')
+        else:
+            load_info = original_sam.load_state_dict(state_dict, strict=False)
+            print(f'Loaded SAM weights from: {ckpt_path}')
+            sam_model = upgrade_sam_mask_decoder(original_sam)
+
+        if load_info.missing_keys or load_info.unexpected_keys:
+            print(
+                'Checkpoint load info - '
+                f'missing: {len(load_info.missing_keys)}, '
+                f'unexpected: {len(load_info.unexpected_keys)}'
+            )
+
+        print('Upgraded SAM mask decoder to CrackHQMaskDecoder')
+
+        self.sam = sam_model
 
         self.sam.to(self.device)
         self.predictor = SamPredictor(self.sam)
@@ -82,7 +150,7 @@ class DiseaseDetectionModel:
             point_coords=point_coords,
             point_labels=point_labels,
             box=input_box,
-            multimask_output=True,
+            multimask_output=False,
         )
         mask = masks[np.argmax(scores)]
         return mask.astype(np.uint8)  # 0/1

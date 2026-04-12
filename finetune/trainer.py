@@ -268,7 +268,7 @@ class SAMTrainer:
         return 1 - iou
 
 
-    def focal_loss(self, pred, target, alpha=0.8, gamma=2.0, smooth=1e-7):
+    def focal_loss(self, pred, target, alpha=0.7, gamma=2.0, smooth=1e-7):
         """
         Focal Loss（适用于极度不平衡分割，输入为logits）
         alpha: 正样本权重
@@ -287,9 +287,11 @@ class SAMTrainer:
         Tversky Loss（适用于前景稀疏、需要控制 FP/FN 权衡的二值分割）
         输入为 logits，内部会 sigmoid 转概率后计算。
         Tversky Loss 是 Dice Loss 的推广，通过 alpha/beta 参数控制 FP/FN
+        recall 较高时（FP 需要更重惩罚）适合 alpha > beta；
+        precision 较高时（FN 需要更重惩罚）适合 alpha < beta。
         """
-        alpha = 0.8
-        beta = 0.2
+        alpha = 0.75
+        beta = 0.25
         pred = torch.sigmoid(pred)
 
         pred_flat = pred.view(-1)
@@ -306,18 +308,18 @@ class SAMTrainer:
 
 
     def total_loss(self, pred, target):
-        bce_loss = self.BCE_loss(pred, target)
+        # bce_loss = self.BCE_loss(pred, target)
         focal_loss = self.focal_loss(pred, target)
         dice_loss = self.dice_loss(pred, target)
         # iou_loss = self.iou_loss(pred, target)
         cldice_loss = clDice_loss(pred, target)
-        # tversky_loss = self.tversky_loss(pred, target)
+        tversky_loss = self.tversky_loss(pred, target)
 
         total_loss = (
-            0.25 * focal_loss +
-            0.3 * dice_loss +
-            0.2* cldice_loss +
-            0.25 * bce_loss
+            0.3 * focal_loss +
+            0.2 * dice_loss +
+            0.25 * cldice_loss +
+            0.25 * tversky_loss
         )
 
         return total_loss

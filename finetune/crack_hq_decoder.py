@@ -34,7 +34,7 @@ class CrackHQMaskDecoder(MaskDecoder):
 
         self.hq_token = nn.Embedding(1, transformer_dim)
         self.hq_mlp = MLP(transformer_dim, transformer_dim, out_dim, 3)
-        self.hq_alpha = nn.Parameter(torch.tensor(0.20))
+        self.hq_alpha = nn.Parameter(torch.tensor(0.5))
 
         self.hq_image_proj = nn.Sequential(
             nn.ConvTranspose2d(transformer_dim, transformer_dim // 4, kernel_size=2, stride=2),
@@ -66,8 +66,10 @@ class CrackHQMaskDecoder(MaskDecoder):
             iou_head_depth=base_decoder.iou_prediction_head.num_layers,
             iou_head_hidden_dim=hidden_dim,
         )
-        decoder.load_state_dict(base_decoder.state_dict(), strict=False)
-        if state_dict is not None:
+
+        if state_dict is None:
+            decoder.load_state_dict(base_decoder.state_dict(), strict=False)
+        else:
             decoder.load_state_dict(state_dict, strict=False)
         return decoder
 

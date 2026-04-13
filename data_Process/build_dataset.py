@@ -146,7 +146,7 @@ if __name__ == "__main__":
 
             all_pairs.append((image_path, mask_path))
 
-    np.random.seed(110)
+    np.random.seed(110) # 固定随机种子，确保每次运行得到相同的训练/验证/测试划分
     np.random.shuffle(all_pairs)
     split_to_pairs = split_files(all_pairs)
 
@@ -178,7 +178,16 @@ if __name__ == "__main__":
             image = Image.open(image_path)
             mask_array = np.array(Image.open(mask_path))
             try:
-                prompts = prompt_predictor.generate_high_quality_prompts(image_path, mask_path)
+                prompts = prompt_predictor.generate_high_quality_prompts(
+                    image_path, mask_path,
+                    fg_sample_num=100,
+                    bg_sample_num=50,
+                    top_k_fg=6,
+                    top_k_bg=6, 
+                    num_single_bboxes=3, # 每个实例生成的单一边界框数量
+                    num_aggregate_bboxes=2, # 每个实例生成的聚合边界框数量
+                    min_area_threshold=50, # 实例最小面积阈值，单位为像素
+                )
             except Exception as exc:
                 print(f"Failed to generate prompts for {image_path}: {exc}")
                 continue

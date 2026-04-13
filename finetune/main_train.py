@@ -16,7 +16,11 @@ from segment_anything import sam_model_registry # type: ignore
 
 from Dataset import SAMDataset  # 导入数据集
 from Trainer import SAMTrainer  # 导入训练器
-from crack_hq_decoder import upgrade_sam_mask_decoder
+from crack_hq_decoder import (
+    get_use_hq_decoder,
+    load_sam_state_dict_with_optional_hq,
+    state_dict_has_hq_decoder,
+)
 
 
 CONFIG_PATH = 'sam_for_road_diseases/finetune/config/train_config.yaml'
@@ -90,34 +94,35 @@ def create_dataloaders(config,sam_model):
 
 
 def load_model(config):
-    """根据配置加载 SAM 模型，并升级为 CrackHQ decoder 版本。"""
+    """根据配置加载 SAM 模型，并按 use_hq_decoder 决定是否使用 CrackHQ decoder。"""
     model_config = config['model']
 
     model_type = model_config.get('model_type', 'vit_b')
     ckpt_path = model_config['checkpoint']
+    use_hq_decoder = get_use_hq_decoder(config, False)
 
     payload = torch.load(ckpt_path, map_location='cuda' if torch.cuda.is_available() else 'cpu')
     if 'model_state_dict' in payload:
         state_dict = payload['model_state_dict']
     else:
         state_dict = payload
-        
-    has_hq = False
-    for key in state_dict.keys():
-        if key.startswith('mask_decoder.hq_'):
-            has_hq = True
-            break
+    has_hq = state_dict_has_hq_decoder(state_dict)
 
     sam_model = sam_model_registry[model_type](checkpoint=None) # 先创建基础 SAM 模型，不加载权重
 
-    if has_hq:
-        sam_model = upgrade_sam_mask_decoder(sam_model, state_dict)
-        load_info = sam_model.load_state_dict(state_dict, strict=True)
-        print(f'Loaded HQ-decoder weights from: {ckpt_path}')
-    else:
-        load_info = sam_model.load_state_dict(state_dict, strict=True)
-        print(f'Loaded SAM weights from: {ckpt_path}')
-        sam_model = upgrade_sam_mask_decoder(sam_model)
+    sam_model, load_info, dropped_hq_keys = load_sam_state_dict_with_optional_hq(
+        sam_model,
+        state_dict,
+        use_hq_decoder=use_hq_decoder,
+        strict=True,
+    )
+
+    ckpt_kind = 'HQ-decoder' if has_hq else 'SAM'
+    decoder_kind = 'CrackHQMaskDecoder' if use_hq_decoder else 'SAM MaskDecoder'
+    print(f'Loaded {ckpt_kind} weights from: {ckpt_path}')
+    print(f'Using {decoder_kind} (use_hq_decoder={use_hq_decoder})')
+    if dropped_hq_keys:
+        print(f'Ignored {dropped_hq_keys} HQ decoder keys because use_hq_decoder=False')
 
     if load_info.missing_keys or load_info.unexpected_keys:
         print(
@@ -125,8 +130,6 @@ def load_model(config):
             f'missing: {len(load_info.missing_keys)}, '
             f'unexpected: {len(load_info.unexpected_keys)}'
         )
-
-    print('Upgraded SAM mask decoder to CrackHQMaskDecoder')
 
     return sam_model
 

@@ -23,9 +23,14 @@ sys.path.insert(1, segment_anything_dir)
 
 from segment_anything import sam_model_registry # type: ignore
 from Dataset import SAMDataset
-from clDice import clDice_loss  # 导入 clDice 指标计算函数
+from clDice import skeleton_recall_precision  # 导入 clDice 指标计算函数
 from finetune.sam_infer import sam_forward_batch
-from crack_hq_decoder import upgrade_sam_mask_decoder
+from crack_hq_decoder import (
+    get_use_hq_decoder,
+    load_sam_state_dict_with_optional_hq,
+    state_dict_has_hq_decoder,
+    upgrade_sam_mask_decoder,
+)
 
 
 
@@ -39,7 +44,8 @@ class SampleMetrics:
     image_id: str
     iou: float = 0.0
     dice: float = 0.0
-    cldice: float = 0.0
+    clrecall: float = 0.0
+    clprecission: float = 0.0
     precision: float = 0.0 # TP / (TP + FP)
     recall: float = 0.0 # TP / (TP + FN)
     f1: float = 0.0 # 2 * (Precision * Recall) / (Precision + Recall)
@@ -59,8 +65,10 @@ class EvaluationReport:
     std_iou: float = 0.0
     mean_dice: float = 0.0
     std_dice: float = 0.0
-    mean_cldice: float = 0.0
-    std_cldice: float = 0.0
+    mean_clrecall: float = 0.0
+    std_clrecall: float = 0.0
+    mean_clprecision: float = 0.0
+    std_clprecision: float = 0.0
     mean_precision: float = 0.0
     std_precision: float = 0.0
     mean_recall: float = 0.0
@@ -258,7 +266,7 @@ def plot_metrics_distribution(all_metrics: List[SampleMetrics], save_path: str,
     """绘制各指标的分布直方图"""
 
     metric_names = ["iou", "dice", "precision", "recall", 
-                    "f1", "specificity", "accuracy", "cldice"]
+                    "f1", "specificity", "accuracy", "clrecall"]
     values = {m: [getattr(s, m) for s in all_metrics] for m in metric_names}
 
     fig, axes = plt.subplots(2, 4, figsize=(20, 8))
@@ -271,7 +279,7 @@ def plot_metrics_distribution(all_metrics: List[SampleMetrics], save_path: str,
         ax.hist(vals, bins=20, color=colors[i % len(colors)], edgecolor="white", alpha=0.85)
         ax.axvline(np.mean(vals), color="red", linestyle="--", linewidth=1.5,
                    label=f"Mean={np.mean(vals):.3f}")
-        title = "clDice" if name == "cldice" else name.upper().replace("_", " ")
+        title = "clRecall" if name == "clrecall" else name.upper().replace("_", " ")
         ax.set_title(title, fontweight="bold")
         ax.set_xlabel("Score")
         ax.set_ylabel("Count")
@@ -399,12 +407,9 @@ def evaluate(
             gt_masks = gt_masks.bool() # 确保为 bool 类型
 
             # ── clDice：按 batch 在 GPU 一次性算完（避免逐图 CPU 计算） ──
-            # clDice_loss 输入为 logits，这里将二值 mask 映射为稳定的伪 logits：0->-10, 1->+10
             pred01 = pred_masks.float().unsqueeze(1)  # (B,1,H,W)
             gt01 = gt_masks.float().unsqueeze(1)      # (B,1,H,W)
-            pred_logits = (pred01 * 2.0 - 1.0) * 10.0
-            cldice_loss_vec = clDice_loss(pred_logits, gt01, reduction="none")  # (B,)
-            cldice_scores = (1.0 - cldice_loss_vec)  # (B,)
+            clrecall, clprecision = skeleton_recall_precision(pred01, gt01) 
 
             image_ids = batch.get("image_id", [f"img_{global_idx + i}" for i in range(pred_masks.shape[0])])
 
@@ -415,7 +420,8 @@ def evaluate(
                 image_id = image_ids[i] if i < len(image_ids) else f"img_{global_idx}"
 
                 metrics = compute_all_metrics(pred_np, gt_np, image_id=str(image_id))
-                metrics.cldice = float(cldice_scores[i].item())
+                metrics.precision = float(clprecision[i].item())
+                metrics.recall = float(clrecall[i].item())
                 all_metrics.append(metrics)
 
                 if verbose:
@@ -462,7 +468,7 @@ def evaluate(
     for attr, (mean_field, std_field) in {
         "iou":          ("mean_iou",          "std_iou"),
         "dice":         ("mean_dice",         "std_dice"),
-        "cldice":       ("mean_cldice",       "std_cldice"),
+        "clrecall":       ("mean_clrecall",       "std_clrecall"),
         "precision":    ("mean_precision",    "std_precision"),
         "recall":       ("mean_recall",       "std_recall"),
         "f1":           ("mean_f1",           "std_f1"),
@@ -482,8 +488,7 @@ def evaluate(
     rows = [
         ("IoU",          report.mean_iou,          report.std_iou),
         ("Dice",         report.mean_dice,         report.std_dice),
-        ("clDice",       report.mean_cldice,       report.std_cldice),
-        ("Precision",    report.mean_precision,    report.std_precision),
+        ("clRecall",       report.mean_clrecall,       report.std_clrecall),
         ("Recall",       report.mean_recall,       report.std_recall),
         ("F1",           report.mean_f1,           report.std_f1),
         ("Specificity",  report.mean_specificity,  report.std_specificity),
@@ -602,19 +607,29 @@ def load_model(config):
     )
     map_location = torch.device("cuda") if torch.cuda.is_available() else torch.device("cpu")
     model_type = model_config['model_type']
+    use_hq_decoder = get_use_hq_decoder(config, False)
 
     sam_model = sam_model_registry[model_type](checkpoint=pretrained_path)
-
-    # 先升级 decoder，再加载微调权重
-    sam_model = upgrade_sam_mask_decoder(sam_model)
 
     if checkpoint_path:
         checkpoint = torch.load(checkpoint_path, map_location=map_location)
         state_dict = checkpoint['model_state_dict'] if isinstance(checkpoint, dict) and 'model_state_dict' in checkpoint else checkpoint
-        sam_model.load_state_dict(state_dict, strict=False)
-        print(f"Loaded fine-tuned weights from {checkpoint_path}")
+        has_hq = state_dict_has_hq_decoder(state_dict)
+        sam_model, load_info, dropped_hq_keys = load_sam_state_dict_with_optional_hq(
+            sam_model,
+            state_dict,
+            use_hq_decoder=use_hq_decoder,
+            strict=False,
+        )
+        ckpt_kind = 'HQ-decoder' if has_hq else 'SAM'
+        print(f"Loaded fine-tuned {ckpt_kind} weights from {checkpoint_path}")
+        if dropped_hq_keys:
+            print(f"Ignored {dropped_hq_keys} HQ decoder keys because use_hq_decoder=False")
     else:
+        if use_hq_decoder:
+            sam_model = upgrade_sam_mask_decoder(sam_model)
         print(f"Loaded pretrained weights from {pretrained_path}")
+    print(f"Using {'CrackHQMaskDecoder' if use_hq_decoder else 'SAM MaskDecoder'} (use_hq_decoder={use_hq_decoder})")
     return sam_model
 
 

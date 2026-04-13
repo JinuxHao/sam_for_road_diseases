@@ -22,6 +22,7 @@ class PromptPredictor:
         self.sam_predictor = SamPredictor
 
     def preprocess_mask(self, mask_path: str) -> np.ndarray:
+        """加载掩码图像并转换为二值格式"""
         mask = cv2.imread(mask_path, cv2.IMREAD_GRAYSCALE)
         if mask is None:
             raise ValueError(f"Failed to load mask image from {mask_path}")
@@ -34,8 +35,7 @@ class PromptPredictor:
         min_area_threshold: int = 100,
     ) -> Tuple[List[np.ndarray], List[np.ndarray]]:
         """
-        Split a binary mask into connected components.
-
+        将二值掩码分割成多个实例掩码，并提取对应的轮廓。
         Using connected components is more stable than relying only on external
         contours, and it preserves the original component pixels instead of
         filling everything from an outer contour.
@@ -70,7 +70,7 @@ class PromptPredictor:
         bg_sample_num: int = 50,
         bg_margin: int = 20,
         hard_bg_margin: int = 12,
-        hard_bg_ratio: float = 0.7,
+        hard_bg_ratio: float = 0.7, # 困难负样本占背景样本的比例
     ) -> Tuple[np.ndarray, np.ndarray]:
         # 先基于 mask 采样候选点，后续再结合 image embeddings 做质量筛选。
         all_fg_coords = []
@@ -279,13 +279,13 @@ class PromptPredictor:
         candidate_points: np.ndarray,
         candidate_labels: np.ndarray,
         full_mask: np.ndarray,
+        instance_masks: List[np.ndarray],
         top_k_fg: int = 5,
         top_k_bg: int = 2,
         fg_min_distance: float = 35.0,
         bg_min_distance: float = 25.0,
     ) -> Tuple[np.ndarray, np.ndarray]:
-        if len(candidate_points) == 0: 
-            # 没有候选点时返回空数组，避免后续处理出错
+        if len(candidate_points) == 0:
             return np.empty((0, 2), dtype=np.float32), np.empty((0,), dtype=np.int64)
 
         point_scores = self.score_candidate_points(
@@ -298,24 +298,30 @@ class PromptPredictor:
         fg_mask = candidate_labels == 1
         bg_mask = candidate_labels == 0
 
+        # ========= 前景点：实例感知筛选 =========
         high_quality_fg = np.empty((0, 2), dtype=np.float32)
         if fg_mask.sum() > 0:
             fg_scores = point_scores[fg_mask]
             fg_points = candidate_points[fg_mask]
-            # 前景点既要高分，也要尽量分散，覆盖目标不同区域。
-            top_fg_idx = self.select_diverse_points(
-                points=fg_points,
-                scores=fg_scores,
-                top_k=min(top_k_fg, len(fg_scores)),
-                min_distance=fg_min_distance,
-            )
-            high_quality_fg = fg_points[top_fg_idx]
 
+            # 保证top_k_fg至少覆盖每个有效实例
+            target_fg_num = max(top_k_fg, len(instance_masks))
+
+            selected_fg_idx = self.select_instance_aware_fg_points(
+                fg_points=fg_points,
+                fg_scores=fg_scores,
+                instance_masks=instance_masks,
+                total_fg_points=target_fg_num,
+                fg_min_distance=fg_min_distance,
+            )
+            high_quality_fg = fg_points[selected_fg_idx]
+
+        # ========= 背景点：保持原逻辑 =========
         high_quality_bg = np.empty((0, 2), dtype=np.float32)
         if bg_mask.sum() > 0:
             bg_scores = point_scores[bg_mask]
             bg_points = candidate_points[bg_mask]
-            # 背景点同样做去冗余，避免多个困难负点都贴在同一处边界。
+
             top_bg_idx = self.select_diverse_points(
                 points=bg_points,
                 scores=bg_scores,
@@ -335,6 +341,7 @@ class PromptPredictor:
             ]
         )
         return high_quality_points, high_quality_labels
+
 
     def generate_multi_granularity_bboxes(
         self,
@@ -438,11 +445,11 @@ class PromptPredictor:
         mask_path: str,
         fg_sample_num: int = 100,
         bg_sample_num: int = 50,
-        top_k_fg: int = 5,
-        top_k_bg: int = 2,
+        top_k_fg: int = 6,
+        top_k_bg: int = 6,
         num_single_bboxes: int = 3,
         num_aggregate_bboxes: int = 2,
-        min_area_threshold: int = 100,
+        min_area_threshold: int = 50,
     ) -> Dict[str, Union[List[List[float]], List[int], List[List[int]]]]:
         image = cv2.imread(image_path)
         if image is None:
@@ -470,6 +477,7 @@ class PromptPredictor:
             candidate_points,
             candidate_labels,
             full_mask,
+            instance_masks,
             top_k_fg,
             top_k_bg,
         )
@@ -493,11 +501,128 @@ class PromptPredictor:
         self.sam_predictor.reset_image()
         return prompts
 
-    def visualize_prompts(
+    def allocate_points_by_area(
+        self,
+        instance_masks: List[np.ndarray], # 每个实例的二值掩码列表
+        total_points: int, # 要分配的总点数
+        min_points_per_instance: int = 1,
+        )-> List[int]:
+            """
+            根据实例面积动态分配点数：
+            - 每个有效实例至少分配 min_points_per_instance 个点
+            - 剩余点数按面积比例分配
+            - 返回长度为实例数的列表，每个元素表示对应实例应分配的点数
+            """
+            num_instances = len(instance_masks)
+            if num_instances == 0:
+                return []
+
+            # 保证总点数至少能覆盖每个实例一个点
+            total_points = max(total_points, num_instances * min_points_per_instance)
+
+            areas = np.array([np.sum(mask > 0) for mask in instance_masks], dtype=np.float32)
+            areas = np.sqrt(np.maximum(areas, 1.0)) # 面积开根号，弱化大实例的过度优势，同时保证小实例至少有1点（通过后续的最小点数分配）
+
+            # 先给每个实例分配最小点数
+            allocation = np.full(num_instances, min_points_per_instance, dtype=np.int64)
+            remaining = total_points - num_instances * min_points_per_instance
+
+            if remaining <= 0:
+                return allocation.tolist()
+
+            area_sum = float(areas.sum()) # 总面积
+            if area_sum <= 0:
+                for i in range(remaining):
+                    allocation[i % num_instances] += 1
+                return allocation.tolist()
+
+            # 按面积比例分配剩余点数
+            raw_extra = remaining * (areas / area_sum)
+            extra_floor = np.floor(raw_extra).astype(np.int64)
+            allocation += extra_floor
+
+            # 用最大余数法补齐剩余
+            residual = remaining - int(extra_floor.sum())
+            if residual > 0:
+                remainders = raw_extra - extra_floor
+                order = np.argsort(remainders)[::-1]
+                for i in range(residual):
+                    allocation[order[i]] += 1
+
+            return allocation.tolist()
+    
+    def select_instance_aware_fg_points(
+        self,
+        fg_points: np.ndarray,
+        fg_scores: np.ndarray,
+        instance_masks: List[np.ndarray],
+        total_fg_points: int,
+        fg_min_distance: float = 35.0,
+    ) -> np.ndarray:
+        """
+        实例感知的前景点筛选：
+        1. 每个实例至少选1个高质量点
+        2. 剩余点数按实例面积比例继续分配
+        3. 每个实例内部仍使用 select_diverse_points 做分散筛选
+        返回：被选中的 fg_points 的索引（相对于 fg_points）
+        """
+        if len(fg_points) == 0 or len(instance_masks) == 0 or total_fg_points <= 0:
+            return np.empty((0,), dtype=np.int64)
+
+        # 至少每个实例1个
+        allocations = self.allocate_points_by_area(
+            instance_masks=instance_masks,
+            total_points=total_fg_points,
+            min_points_per_instance=1,
+        )
+
+        selected_global_indices = []
+
+        # 建立每个点属于哪个实例
+        point_instance_ids = -np.ones(len(fg_points), dtype=np.int64)
+
+        point_xy = np.round(fg_points).astype(int)
+        for idx, (x, y) in enumerate(point_xy):
+            x = np.clip(x, 0, instance_masks[0].shape[1] - 1)
+            y = np.clip(y, 0, instance_masks[0].shape[0] - 1)
+            for inst_id, inst_mask in enumerate(instance_masks):
+                if inst_mask[y, x] > 0:
+                    point_instance_ids[idx] = inst_id
+                    break
+
+        # 对每个实例分别筛点
+        for inst_id, quota in enumerate(allocations):
+            inst_indices = np.where(point_instance_ids == inst_id)[0]
+            if len(inst_indices) == 0 or quota <= 0:
+                continue
+
+            inst_points = fg_points[inst_indices]
+            inst_scores = fg_scores[inst_indices]
+
+            local_selected = self.select_diverse_points(
+                points=inst_points,
+                scores=inst_scores,
+                top_k=min(quota, len(inst_points)),
+                min_distance=fg_min_distance,
+            )
+
+            selected_global_indices.extend(inst_indices[local_selected].tolist())
+
+        if len(selected_global_indices) == 0:
+            return np.empty((0,), dtype=np.int64)
+
+        # 去重
+        selected_global_indices = np.array(sorted(set(selected_global_indices)), dtype=np.int64)
+        return selected_global_indices
+
+    def visualize_prompts_with_coords(
         self,
         image_path: str,
         mask_path: str,
         prompts: Dict[str, Union[np.ndarray, List[np.ndarray], List[List[float]], List[int], List[List[int]]]],
+        show_candidate_bboxes: bool = False,
+        save_path = None,
+        point_text_max_rows: int = 20,
     ):
         import matplotlib.pyplot as plt
         from matplotlib.patches import Rectangle
@@ -507,71 +632,108 @@ class PromptPredictor:
             raise ValueError(f"Failed to load image from {image_path}")
         image = cv2.cvtColor(image, cv2.COLOR_BGR2RGB)
 
+        mask = self.preprocess_mask(mask_path)
+
         points = np.asarray(prompts.get("points", []), dtype=np.float32).reshape(-1, 2)
         labels = np.asarray(prompts.get("labels", []), dtype=np.int64).reshape(-1)
         candidate_bboxes = prompts.get("candidate_bboxes_xyxy", [])
         prompt_bbox_xyxy = np.asarray(prompts.get("bbox_prompt_xyxy", []), dtype=np.float32).reshape(-1)
 
-        fig, axes = plt.subplots(1, 4, figsize=(20, 5))
+        fg_points = points[labels == 1] if len(points) > 0 else np.empty((0, 2), dtype=np.float32)
+        bg_points = points[labels == 0] if len(points) > 0 else np.empty((0, 2), dtype=np.float32)
 
-        axes[0].imshow(image)
-        axes[0].set_title("Original Image")
-        axes[0].axis("off")
+        fg_text_lines = ["FG Points:"]
+        if len(fg_points) == 0:
+            fg_text_lines.append("  None")
+        else:
+            for i, p in enumerate(fg_points[:point_text_max_rows]):
+                fg_text_lines.append(f"  {i+1}: ({int(round(p[0]))}, {int(round(p[1]))})")
+            if len(fg_points) > point_text_max_rows:
+                fg_text_lines.append(f"  ... total={len(fg_points)}")
 
-        mask = self.preprocess_mask(mask_path)
-        axes[1].imshow(mask, cmap="gray")
-        axes[1].set_title("Mask")
-        axes[1].axis("off")
+        bg_text_lines = ["BG Points:"]
+        if len(bg_points) == 0:
+            bg_text_lines.append("  None")
+        else:
+            for i, p in enumerate(bg_points[:point_text_max_rows]):
+                bg_text_lines.append(f"  {i+1}: ({int(round(p[0]))}, {int(round(p[1]))})")
+            if len(bg_points) > point_text_max_rows:
+                bg_text_lines.append(f"  ... total={len(bg_points)}")
 
-        axes[2].imshow(image)
-        if len(points) > 0:
-            fg_points = points[labels == 1]
-            bg_points = points[labels == 0]
-            if len(fg_points) > 0:
-                axes[2].scatter(fg_points[:, 0], fg_points[:, 1], color="red", s=50, label="Foreground")
-            if len(bg_points) > 0:
-                axes[2].scatter(bg_points[:, 0], bg_points[:, 1], color="blue", s=50, label="Background")
+        text_block = "\n".join(fg_text_lines + [""] + bg_text_lines)
 
-        for bbox in candidate_bboxes:
-            x1, y1, x2, y2 = bbox # type: ignore
-            rect = Rectangle((x1, y1), x2 - x1, y2 - y1, fill=False, color="yellow", linewidth=1.5)
-            axes[2].add_patch(rect)
+        fig = plt.figure(figsize=(18, 6))
+        gs = fig.add_gridspec(1, 3, width_ratios=[1, 1, 1.15])
+
+        ax1 = fig.add_subplot(gs[0, 0])
+        ax2 = fig.add_subplot(gs[0, 1])
+        ax3 = fig.add_subplot(gs[0, 2])
+
+        ax1.imshow(image)
+        ax1.set_title("Original Image")
+        ax1.axis("off")
+
+        ax2.imshow(mask, cmap="gray")
+        ax2.set_title("Mask")
+        ax2.axis("off")
+
+        ax3.imshow(image)
+
+        if len(fg_points) > 0:
+            ax3.scatter(fg_points[:, 0], fg_points[:, 1], color="red", s=55, marker="o", label="Foreground")
+        if len(bg_points) > 0:
+            ax3.scatter(bg_points[:, 0], bg_points[:, 1], color="blue", s=55, marker="x", label="Background")
+
+        if show_candidate_bboxes:
+            for i, bbox in enumerate(candidate_bboxes):
+                if not isinstance(bbox, (list, tuple, np.ndarray)) or len(bbox) != 4:
+                    continue
+                x1, y1, x2, y2 = bbox
+                rect = Rectangle(
+                    (x1, y1), x2 - x1, y2 - y1,
+                    fill=False, edgecolor="yellow", linewidth=1.2, linestyle="--",
+                    label="Candidate BBox" if i == 0 else None
+                )
+                ax3.add_patch(rect)
 
         if prompt_bbox_xyxy.size == 4:
             x1, y1, x2, y2 = prompt_bbox_xyxy.tolist()
-            rect = Rectangle((x1, y1), x2 - x1, y2 - y1, fill=False, color="lime", linewidth=2)
-            axes[2].add_patch(rect)
+            rect = Rectangle(
+                (x1, y1), x2 - x1, y2 - y1,
+                fill=False, edgecolor="lime", linewidth=2.2, label="Prompt BBox"
+            )
+            ax3.add_patch(rect)
 
-        axes[2].set_title("Prompts")
-        axes[2].legend(loc="upper right")
-        axes[2].axis("off")
+        ax3.set_title("Prompts")
+        ax3.axis("off")
+        ax3.legend(loc="upper right")
 
-        axes[3].imshow(image)
-        self.sam_predictor.set_image(image)
-        masks, iou_scores, _ = self.sam_predictor.predict(
-            point_coords=points if len(points) > 0 else None,
-            point_labels=labels if len(labels) > 0 else None,
-            box=prompt_bbox_xyxy if prompt_bbox_xyxy.size == 4 else None,
-            multimask_output=False,
+        ax3.text(
+            1.03, 0.98, text_block,
+            transform=ax3.transAxes,
+            fontsize=10,
+            va="top",
+            ha="left",
+            family="monospace",
+            bbox=dict(boxstyle="round", facecolor="white", alpha=0.9, edgecolor="gray")
         )
-        axes[3].imshow(masks[0], alpha=0.5, cmap="jet")
-        axes[3].set_title(f"SAM Prediction (IoU: {iou_scores[0]:.2f})")
-        axes[3].axis("off")
 
         plt.tight_layout()
-        plt.show()
-        self.sam_predictor.reset_image()
 
+        if save_path is not None:
+            plt.savefig(save_path, dpi=300, bbox_inches="tight")
+            print(f"Visualization saved to: {save_path}")
+
+        plt.show()
 
 if __name__ == "__main__":
     import sys
-
     sys.path.append("segment_anything")
     from segment_anything import SamPredictor, sam_model_registry  # type: ignore
 
     IMAGE_PATH = "D:/Download/CodeSpace/SAM_Road_diseases/source/essence_data/AEL/images/AEL_0001.jpg"
     MASK_PATH = "D:/Download/CodeSpace/SAM_Road_diseases/source/essence_data/AEL/masks/AEL_0001.png"
-    CHECKPOINTS_PATH = "D:/Download/CodeSpace/GitFiles/sam_for_road_diseases/finetune/runs/sam_b1/checkpoints/best_model2.pth"
+    CHECKPOINTS_PATH = "D:/Download/CodeSpace/GitFiles/sam_for_road_diseases/finetune/vit_model/sam_vit_b_01ec64.pth"
 
     sam_model = sam_model_registry["vit_b"](checkpoint=CHECKPOINTS_PATH)
     sam_predictor = SamPredictor(sam_model)
@@ -582,11 +744,11 @@ if __name__ == "__main__":
         mask_path=MASK_PATH,
         fg_sample_num=100,
         bg_sample_num=50,
-        top_k_fg=5,
-        top_k_bg=2,
+        top_k_fg=6,
+        top_k_bg=6,
         num_single_bboxes=3,
         num_aggregate_bboxes=2,
-        min_area_threshold=200,
+        min_area_threshold=300, # 单位为像素
     )
 
     print("=" * 50)
@@ -600,4 +762,4 @@ if __name__ == "__main__":
     print(f"  Candidate bboxes (XYXY): {prompts['candidate_bboxes_xyxy']}")
     print("=" * 50)
 
-    # prompt_predictor.visualize_prompts(IMAGE_PATH, MASK_PATH, prompts)
+    prompt_predictor.visualize_prompts_with_coords(IMAGE_PATH, MASK_PATH, prompts) #type: ignore

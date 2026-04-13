@@ -13,6 +13,7 @@ data:
 model:
   checkpoint: "pths/sam_vit_b_01ec64.pth" # 预训练模型路径
   model_type: "vit_b"
+  use_hq_decoder: true # 是否使用 HQ decoder
   freeze:
     image_encoder: true
     prompt_encoder: false

@@ -1,13 +1,13 @@
 """HQ-SAM 的 Mask Decoder 模块，增加了一个专门用于裂纹检测的高质量分支。"""
 from __future__ import annotations
 
-from typing import Any, Dict, Optional, Type
+from typing import Any, Dict, Optional, Tuple, Type
 
 import torch
 from torch import nn
 
-from segment_anything.modeling.common import LayerNorm2d 
-from segment_anything.modeling.mask_decoder import MLP, MaskDecoder 
+from segment_anything.modeling.common import LayerNorm2d # type: ignore
+from segment_anything.modeling.mask_decoder import MLP, MaskDecoder  # type: ignore
 
 
 class CrackHQMaskDecoder(MaskDecoder):
@@ -153,3 +153,73 @@ def upgrade_sam_mask_decoder(sam_model: Any, state_dict: Optional[Dict[str, Any]
     """将 SAM 模型的 Mask Decoder 替换为 CrackHQMaskDecoder，并加载权重。"""
     sam_model.mask_decoder = build_crack_hq_decoder(sam_model.mask_decoder, state_dict=state_dict)
     return sam_model
+
+
+def _as_bool(value: Any) -> bool:
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, str):
+        normalized = value.strip().lower()
+        if normalized in {"1", "true", "yes", "y", "on"}:
+            return True
+        if normalized in {"0", "false", "no", "n", "off"}:
+            return False
+        raise ValueError(f"Cannot parse boolean value: {value!r}")
+    return bool(value)
+
+
+def get_use_hq_decoder(config: Dict[str, Any], default: bool ) -> bool:
+    """从配置中获取是否使用 HQ decoder 的设置，支持多层级和不同类型的配置项。"""
+    model_config = config.get("model", {})
+    if isinstance(model_config, dict) and "use_hq_decoder" in model_config:
+        return _as_bool(model_config["use_hq_decoder"])
+    if "use_hq_decoder" in config:
+        return _as_bool(config["use_hq_decoder"])
+    return bool(default)
+
+
+def is_hq_decoder_key(key: str) -> bool:
+    """判断一个 state_dict 的 key 是否属于 HQ decoder 的参数。"""
+    return key.startswith("mask_decoder.hq_") or key.startswith("hq_")
+
+
+def state_dict_has_hq_decoder(state_dict: Dict[str, Any]) -> bool:
+    """检查 state_dict 中是否包含 HQ decoder 的参数。"""
+    return any(is_hq_decoder_key(key) for key in state_dict.keys())
+
+
+def remove_hq_decoder_keys(state_dict: Dict[str, Any]) -> Tuple[Dict[str, Any], int]:
+    """从 state_dict 中移除所有 HQ decoder 相关的参数，并返回新的 state_dict 和被移除的键数量。"""
+    filtered_state_dict = {
+        key: value
+        for key, value in state_dict.items()
+        if not is_hq_decoder_key(key)
+    }
+    dropped_keys = len(state_dict) - len(filtered_state_dict)
+    return filtered_state_dict, dropped_keys
+
+
+def load_sam_state_dict_with_optional_hq(
+    sam_model: Any,
+    state_dict: Dict[str, Any],
+    use_hq_decoder: bool,
+    *,
+    strict: bool = True,
+) -> Tuple[Any, Any, int]:
+    """加载 SAM 模型的 state_dict，并根据 use_hq_decoder 的设置决定是否保留 HQ decoder 的权重。"""
+    checkpoint_has_hq = state_dict_has_hq_decoder(state_dict)
+    dropped_hq_keys = 0
+
+    if use_hq_decoder:
+        if checkpoint_has_hq:
+            sam_model = upgrade_sam_mask_decoder(sam_model)
+            load_info = sam_model.load_state_dict(state_dict, strict=strict)
+        else:
+            load_info = sam_model.load_state_dict(state_dict, strict=strict)
+            sam_model = upgrade_sam_mask_decoder(sam_model)
+    else:
+        if checkpoint_has_hq:
+            state_dict, dropped_hq_keys = remove_hq_decoder_keys(state_dict)
+        load_info = sam_model.load_state_dict(state_dict, strict=strict)
+
+    return sam_model, load_info, dropped_hq_keys

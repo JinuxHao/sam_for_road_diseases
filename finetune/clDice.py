@@ -2,7 +2,7 @@
 import torch
 import torch.nn.functional as F
 
-def soft_skeletonize(x, iterations=3):
+def soft_skeletonize(x, iterations = 9):
     """
     可微分的软骨架化函数。
     Args:
@@ -48,17 +48,17 @@ def clDice_loss(pred, target, smooth=1e-7, reduction: str = "mean"):
     skel_target = soft_skeletonize(target)
     
     # tp_skeleton: 预测骨架在真实掩码内的覆盖度
-    tp_skeleton = torch.sum(skel_pred * target, dim=(1, 2, 3))
-    denominator_skeleton = torch.sum(skel_pred, dim=(1, 2, 3)) + torch.sum(target, dim=(1, 2, 3)) # 骨架的分母是骨架预测和真实掩码的总和
-    dice_skeleton = (2 * tp_skeleton + smooth) / (denominator_skeleton + smooth) # 骨架的Dice系数
-    
+    tprec_num = torch.sum(skel_pred * target, dim=(1, 2, 3))
+    tprec_den = torch.sum(skel_pred, dim=(1, 2, 3)) + smooth
+    tprec = (tprec_num + smooth) / tprec_den # tp_skeleton的分子是预测骨架和真实掩码的交集，分母是预测骨架的总和，得到拓扑精确度
+
     # tp_mask: 真实骨架在预测掩码内的覆盖度
-    tp_mask = torch.sum(skel_target * pred, dim=(1, 2, 3))
-    denominator_mask = torch.sum(skel_target, dim=(1, 2, 3)) + torch.sum(pred, dim=(1, 2, 3))
-    dice_mask = (2 * tp_mask + smooth) / (denominator_mask + smooth)
+    trec_num = torch.sum(skel_target * pred, dim=(1, 2, 3))
+    trec_den = torch.sum(skel_target, dim=(1, 2, 3)) + smooth
+    trec = (trec_num + smooth) / trec_den
     
     # clDice是两个Dice的调和平均
-    cl_dice = (2 * dice_skeleton * dice_mask) / (dice_skeleton + dice_mask + smooth)
+    cl_dice = (2 * tprec * trec) / (tprec + trec + smooth)
 
     # 返回损失（1 - clDice）
     if reduction == "mean":
@@ -66,3 +66,36 @@ def clDice_loss(pred, target, smooth=1e-7, reduction: str = "mean"):
     if reduction == "none":
         return 1 - cl_dice
     raise ValueError(f"Unsupported reduction: {reduction}")
+
+
+def skeleton_recall_precision(pred, target, smooth=1e-7):
+    """
+    计算骨架召回率和精确率。
+    Args:
+        pred: 模型预测的二值掩码
+        target: 真实标签，二值掩码
+        smooth: 平滑项，防止除零错误
+    Returns:
+        骨架召回率，shape=(B,) 的张量，每个样本一个召回率
+        骨架精确率，shape=(B,) 的张量，每个样本一个精确率
+    """
+    # 确保输入为二值掩码（0或1）
+    pred = (pred > 0.5).float()
+    target = (target > 0.5).float()
+
+    
+    # 计算软骨架
+    skel_pred = soft_skeletonize(pred)
+    skel_target = soft_skeletonize(target)
+    
+    # tp_mask: 真实骨架在预测掩码内的覆盖度
+    trec_num = torch.sum(skel_target * pred, dim=(1, 2, 3))
+    trec_den = torch.sum(skel_target, dim=(1, 2, 3)) + smooth
+    trec = (trec_num + smooth) / trec_den
+    
+    # tp_skeleton: 预测骨架在真实掩码内的覆盖度
+    tprec_num = torch.sum(skel_pred * target, dim=(1, 2, 3))
+    tprec_den = torch.sum(skel_pred, dim=(1, 2, 3)) + smooth
+    tprec = (tprec_num + smooth) / tprec_den
+
+    return trec, tprec

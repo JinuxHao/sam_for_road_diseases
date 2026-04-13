@@ -1,5 +1,6 @@
 import sys
 import os
+from sympy import true
 import torch
 import cv2
 import numpy as np
@@ -10,19 +11,21 @@ from PyQt6.QtWidgets import (
     QListWidget, QSplitter, QSizePolicy, QProgressDialog
 )
 from PyQt6.QtGui import (
-    QPixmap, QImage, QPainter, QPen, QColor, QFont, QBrush)
+    QPixmap, QImage, QPainter, QPen, QColor, QFont, QBrush, QIcon)
 from PyQt6.QtCore import (
     Qt, QRect, QPoint, QSize)
 
 # =============================================================================
 # 路径与参数设置
 SAM_PATH = "segment_anything"
-CHECKPOINTS_PATH = "finetune/runs/checkpoint_epoch_50.pth"
+CHECKPOINTS_PATH = "finetune/runs/best_model.pth" # 默认不加载预训练权重，用户可通过“选择模型”按钮加载
 MODEL_TYPE = "vit_b"
 # =============================================================================
 
 # 添加项目根目录到 sys.path
 PROJECT_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
+UI_ROOT = os.path.abspath(os.path.dirname(__file__))
+ICONS_ROOT = os.path.join(UI_ROOT, "assets", "icons")
 if PROJECT_ROOT not in sys.path:
     sys.path.insert(0, PROJECT_ROOT)
 
@@ -41,7 +44,7 @@ def load_model(config):
 
     model_type = model_config.get('model_type', 'vit_b')
     ckpt_path = model_config['checkpoint']
-    use_hq_decoder = get_use_hq_decoder(config)
+    use_hq_decoder = get_use_hq_decoder(config,true)
 
     payload = torch.load(ckpt_path, map_location='cuda' if torch.cuda.is_available() else 'cpu')
     if 'model_state_dict' in payload:
@@ -89,33 +92,35 @@ class DiseaseDetectionModel:
             ckpt_path = sam_checkpoint if os.path.isabs(sam_checkpoint) else os.path.join(PROJECT_ROOT, sam_checkpoint)
             payload = torch.load(ckpt_path, map_location=self.device)
             state_dict = payload["model_state_dict"] if isinstance(payload, dict) and "model_state_dict" in payload else payload
-        else: raise ValueError("请提供SAM模型权重路径！")
-
-        has_hq = state_dict_has_hq_decoder(state_dict)
-        sam_model, load_info, dropped_hq_keys = load_sam_state_dict_with_optional_hq(
-            original_sam,
-            state_dict,
-            use_hq_decoder=use_hq_decoder,
-            strict=False,
-        )
-        ckpt_kind = 'HQ-decoder' if has_hq else 'SAM'
-        print(f'Loaded {ckpt_kind} weights from: {ckpt_path}')
-        if dropped_hq_keys:
-            print(f'Ignored {dropped_hq_keys} HQ decoder keys because use_hq_decoder=False')
-
-        if load_info.missing_keys or load_info.unexpected_keys:
-            print(
-                'Checkpoint load info - '
-                f'missing: {len(load_info.missing_keys)}, '
-                f'unexpected: {len(load_info.unexpected_keys)}'
+            has_hq = state_dict_has_hq_decoder(state_dict)
+            sam_model, load_info, dropped_hq_keys = load_sam_state_dict_with_optional_hq(
+                original_sam,
+                state_dict,
+                use_hq_decoder=use_hq_decoder,
+                strict=False,
             )
+            ckpt_kind = 'HQ-decoder' if has_hq else 'SAM'
+            print(f'Loaded {ckpt_kind} weights from: {ckpt_path}')
+            if dropped_hq_keys:
+                print(f'Ignored {dropped_hq_keys} HQ decoder keys because use_hq_decoder=False')
 
-        print(f"Using {'CrackHQMaskDecoder' if use_hq_decoder else 'SAM MaskDecoder'} (use_hq_decoder={use_hq_decoder})")
+            if load_info.missing_keys or load_info.unexpected_keys:
+                print(
+                    'Checkpoint load info - '
+                    f'missing: {len(load_info.missing_keys)}, '
+                    f'unexpected: {len(load_info.unexpected_keys)}'
+                )
 
-        self.sam = sam_model
+            print(f"Using {'CrackHQMaskDecoder' if use_hq_decoder else 'SAM MaskDecoder'} (use_hq_decoder={use_hq_decoder})")
 
-        self.sam.to(self.device)
-        self.predictor = SamPredictor(self.sam)
+            self.sam = sam_model
+
+            self.sam.to(self.device)
+            self.predictor = SamPredictor(self.sam)
+        else:
+            print("No checkpoint path provided, using uninitialized SAM model.")
+
+
 
     # 图像检测操作
     def detect(self, image_path, box=None, points=None):
@@ -489,7 +494,8 @@ class RoadDiseaseDetector(QMainWindow):
     def __init__(self):
         super().__init__()
         self.setWindowTitle("道路病害分割识别系统")
-        self.resize(1000, 600)
+        self.resize(1180, 720)
+        self.setMinimumSize(980, 620)
         sam_checkpoint = CHECKPOINTS_PATH
         model_type = MODEL_TYPE
         self.detection_model = DiseaseDetectionModel(sam_checkpoint, model_type)
@@ -539,15 +545,19 @@ class RoadDiseaseDetector(QMainWindow):
         btn_layout.addStretch(1)
         btn_widget = QWidget()
         btn_widget.setLayout(btn_layout)
-        btn_widget.setMaximumWidth(200)
+        btn_widget.setMaximumWidth(260)
+        btn_widget.setMinimumWidth(220)
         btn_widget.setStyleSheet('''
-            background-color: #f5f7fa;
-            border-right: 2px solid #e0e0e0;
+            background-color: #f0edff;
+            border-right: 1px solid #d8d1ff;
+            border-top-right-radius: 12px;
+            border-bottom-right-radius: 12px;
         ''')
         # 右侧图像区域：重置位置按钮（放在右上角）
         self.btn_reset_view = QPushButton("重置视图")
         self.btn_reset_view.setMinimumHeight(32)
-        self.btn_reset_view.setStyleSheet("padding: 6px 10px;")
+        self.btn_reset_view.setStyleSheet("padding: 6px 12px; background-color: #f0edff; border: 1px solid #d8d1ff;")
+        self._apply_icons()
         # 右侧图像显示区
         img_layout = QVBoxLayout()
         img_layout.addWidget(self.model_path_label)
@@ -571,7 +581,8 @@ class RoadDiseaseDetector(QMainWindow):
         img_widget = QWidget()
         img_widget.setLayout(img_layout)
         img_widget.setStyleSheet('''
-            background-color: #ffffff;
+            background-color: #f7f6ff;
+            border-radius: 10px;
         ''')
         # 主体水平布局
         main_layout = QHBoxLayout()
@@ -580,6 +591,7 @@ class RoadDiseaseDetector(QMainWindow):
         central_widget = QWidget()
         central_widget.setLayout(main_layout)
         self.setCentralWidget(central_widget)
+        self._apply_styles()
         # 信号绑定
         self.btn_import.clicked.connect(self.import_image)
         self.btn_run_no_prompt.clicked.connect(self.run_detection_no_prompt)
@@ -592,6 +604,87 @@ class RoadDiseaseDetector(QMainWindow):
         self.btn_points_cancel.clicked.connect(self.cancel_points)
         self.btn_points_undo.clicked.connect(self.undo_point)
         self.btn_reset_view.clicked.connect(self.image_label.reset_view)
+
+    def _icon_path(self, name: str) -> str:
+        return os.path.join(ICONS_ROOT, name)
+
+    def _apply_icons(self):
+        app_icon = self._icon_path("app.svg")
+        if os.path.exists(app_icon):
+            self.setWindowIcon(QIcon(app_icon))
+
+        icon_map = {
+            self.btn_select_model: "model.svg",
+            self.btn_import: "import.svg",
+            self.btn_run_no_prompt: "run.svg",
+            self.btn_draw_box: "box.svg",
+            self.btn_draw_points: "points.svg",
+            self.btn_run_with_box: "run.svg",
+            self.btn_export: "export.svg",
+            self.btn_reset_view: "reset.svg",
+        }
+        for btn, icon_name in icon_map.items():
+            icon_path = self._icon_path(icon_name)
+            if os.path.exists(icon_path):
+                btn.setIcon(QIcon(icon_path))
+                btn.setIconSize(QSize(18, 18))
+
+    def _apply_styles(self):
+        """
+        QMainWindow:整体背景
+        QPushiButton:按钮默认样式，hover/pressed/disabled状态，保持风格统一
+        btn_widget.setStyleSheet:左侧按钮区背景和边框
+        img_widget.setStyleSheet:右侧图像区背景和圆角
+        model_path_label/image_path_label: 模型路径和图片路径显示的样式，区分于按钮且突出显示
+        """
+        self.setStyleSheet(
+            '''
+            QMainWindow {
+                background: qlineargradient(
+                    x1:0, y1:0, x2:1, y2:1,
+                    stop:0 #f8f7ff,
+                    stop:0.5 #f0ecff,
+                    stop:1 #e9ecff
+                );
+            }
+            QWidget {
+                font-family: "Microsoft YaHei";
+                font-size: 13px;
+            }
+            QLabel {
+                color: #0f172a;
+            }
+            QPushButton {
+                background-color: #e7e3ff;
+                color: #000000;
+                border: 1px solid #c8bfff;
+                border-radius: 10px;
+                padding: 8px 12px;
+                text-align: left;
+                font-weight: 600;
+            }
+            QPushButton:hover {
+                background-color: #ddd7ff;
+            }
+            QPushButton:pressed {
+                background-color: #d2cbff;
+            }
+            QPushButton:disabled {
+                background-color: #ececf2;
+                border: 1px solid #d4d4dd;
+                color: #8a8a8a;
+            }
+            QProgressDialog {
+                background: #f8f7ff;
+            }
+            '''
+        )
+        self.model_path_label.setStyleSheet(
+            "color: #111827; font-size: 13px; padding: 6px 10px; background:#f0edff; border:1px solid #d8d1ff; border-radius:8px;"
+        )
+        self.image_path_label.setStyleSheet(
+            "color: #111827; font-size: 13px; padding: 6px 10px; background:#f0edff; border:1px solid #d8d1ff; border-radius:8px;"
+        )
 
     def import_image(self):
         file_path, _ = QFileDialog.getOpenFileName(self, "选择图片", "", "Images (*.png *.jpg *.jpeg *.bmp)")

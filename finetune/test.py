@@ -420,8 +420,7 @@ def evaluate(
                 image_id = image_ids[i] if i < len(image_ids) else f"img_{global_idx}"
 
                 metrics = compute_all_metrics(pred_np, gt_np, image_id=str(image_id))
-                metrics.precision = float(clprecision[i].item())
-                metrics.recall = float(clrecall[i].item())
+                metrics.clrecall = float(clrecall[i].item())
                 all_metrics.append(metrics)
 
                 if verbose:
@@ -668,9 +667,9 @@ if __name__ == "__main__":
     config = {
         "data": {
             "annotations": {
-                "test": "dataset_with_prompt/annotations/test.json"
+                "test": "/root/workspace/dataset_with_prompt/annotations/test.json"
             },
-            "image_dir": "dataset_with_prompt/images",
+            "image_dir": "/root/workspace/dataset_with_prompt/images",
             "image_size": 1024,
             "num_workers": 2
         },
@@ -694,9 +693,9 @@ if __name__ == "__main__":
         config = {
             "data": {
                 "annotations": {
-                    "test": "dataset_with_prompt/annotations/test.json"
+                    "test": "/root/workspace/dataset_with_prompt/annotations/test.json"
                 },
-                "image_dir": "dataset_with_prompt/images",
+                "image_dir": "/root/workspace/dataset_with_prompt/images",
                 "image_size": 1024,
                 "num_workers": 2
             },

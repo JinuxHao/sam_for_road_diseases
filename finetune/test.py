@@ -1,36 +1,27 @@
 import os
-import sys
 import json
 import numpy as np
 import torch
 from torch.utils.data import DataLoader
-import cv2
 import matplotlib.pyplot as plt
 import matplotlib.patches as mpatches
 from pathlib import Path
 import tqdm
-from typing import Dict, List, Optional, Tuple, Union
+from typing import Any, Dict, List, Optional, Tuple, Union
 from dataclasses import dataclass, field, asdict
 from datetime import datetime
 
-# 将项目根目录添加到路径
-current_dir = os.path.dirname(os.path.abspath(__file__))
-project_root = os.path.dirname(current_dir)  # sam_for_road_diseases 目录
-sys.path.insert(0, project_root) # 添加项目根目录到系统路径
-# 将segment_anything 目录添加到系统路径
-segment_anything_dir = os.path.join(project_root, 'segment_anything')
-sys.path.insert(1, segment_anything_dir)
-
-from segment_anything import sam_model_registry # type: ignore
-from Dataset import SAMDataset
-from clDice import skeleton_recall_precision  # 导入 clDice 指标计算函数
-from finetune.sam_infer import sam_forward_batch
-from crack_hq_decoder import (
-    get_use_hq_decoder,
-    load_sam_state_dict_with_optional_hq,
-    state_dict_has_hq_decoder,
-    upgrade_sam_mask_decoder,
+from runtime import (
+    create_split_dataloader,
+    ensure_project_imports,
+    load_sam_model,
 )
+
+ensure_project_imports(__file__)
+
+from crack_hq_decoder import state_dict_has_hq_decoder
+from clDice import skeleton_recall_precision  # 导入 clDice 指标计算函数
+from sam_infer import sam_forward_batch
 
 
 
@@ -230,14 +221,7 @@ def visualize_sample(image: np.ndarray, pred_mask: np.ndarray, gt_mask: np.ndarr
     )
 
     # 误差分析图
-    error_map = np.zeros((*gt_mask.shape, 3), dtype=np.uint8)
-    tp_mask = np.logical_and(pred_mask, gt_mask)
-    fp_mask = np.logical_and(pred_mask, ~gt_mask.astype(bool))
-    fn_mask = np.logical_and(~pred_mask.astype(bool), gt_mask)
-
-    error_map[tp_mask] = [0, 200, 0]       # 绿：TP
-    error_map[fp_mask] = [200, 0, 0]       # 红：FP
-    error_map[fn_mask] = [0, 0, 200]       # 蓝：FN
+    error_map = build_error_map(pred_mask, gt_mask)
 
     axes[3].imshow(error_map)
     legend = [
@@ -256,6 +240,74 @@ def visualize_sample(image: np.ndarray, pred_mask: np.ndarray, gt_mask: np.ndarr
         ax.axis("off")
 
     plt.suptitle(f"Image ID: {metrics.image_id}", fontsize=13, y=1.01)
+    plt.tight_layout()
+    plt.savefig(save_path, dpi=120, bbox_inches="tight")
+    plt.close(fig)
+
+
+def build_error_map(pred_mask: np.ndarray, gt_mask: np.ndarray) -> np.ndarray:
+    """构建误差图：绿=TP，红=FP，蓝=FN，黑=TN。"""
+    pred_bool = pred_mask.astype(bool)
+    gt_bool = gt_mask.astype(bool)
+
+    error_map = np.zeros((*gt_bool.shape, 3), dtype=np.uint8)
+    tp_mask = np.logical_and(pred_bool, gt_bool)
+    fp_mask = np.logical_and(pred_bool, ~gt_bool)
+    fn_mask = np.logical_and(~pred_bool, gt_bool)
+
+    error_map[tp_mask] = [0, 200, 0]       # 绿：TP
+    error_map[fp_mask] = [200, 0, 0]       # 红：FP
+    error_map[fn_mask] = [0, 0, 200]       # 蓝：FN
+    return error_map
+
+
+def visualize_error_map_comparison(
+    image: np.ndarray,
+    gt_mask: np.ndarray,
+    pred_mask_a: np.ndarray,
+    pred_mask_b: np.ndarray,
+    metrics_a: SampleMetrics,
+    metrics_b: SampleMetrics,
+    model_name_a: str,
+    model_name_b: str,
+    image_id: str,
+    save_path: str,
+) -> None:
+    """在一张图中并排展示两个模型对同一样本的误差图。"""
+    error_map_a = build_error_map(pred_mask_a, gt_mask)
+    error_map_b = build_error_map(pred_mask_b, gt_mask)
+
+    fig, axes = plt.subplots(1, 3, figsize=(18, 6))
+
+    axes[0].imshow(image)
+    axes[0].set_title("Input Image", fontsize=12, fontweight="bold")
+
+    axes[1].imshow(error_map_a)
+    axes[1].set_title(
+        f"{model_name_a}\nIoU={metrics_a.iou:.3f} Dice={metrics_a.dice:.3f}",
+        fontsize=11,
+        fontweight="bold",
+    )
+
+    axes[2].imshow(error_map_b)
+    axes[2].set_title(
+        f"{model_name_b}\nIoU={metrics_b.iou:.3f} Dice={metrics_b.dice:.3f}",
+        fontsize=11,
+        fontweight="bold",
+    )
+
+    legend = [
+        mpatches.Patch(color=(0, 200/255, 0), label="TP"),
+        mpatches.Patch(color=(200/255, 0, 0), label="FP"),
+        mpatches.Patch(color=(0, 0, 200/255), label="FN"),
+        mpatches.Patch(color="black", label="TN"),
+    ]
+    axes[2].legend(handles=legend, loc="lower right", fontsize=9)
+
+    for ax in axes:
+        ax.axis("off")
+
+    plt.suptitle(f"Error Map Comparison | Image ID: {image_id}", fontsize=13, y=1.02)
     plt.tight_layout()
     plt.savefig(save_path, dpi=120, bbox_inches="tight")
     plt.close(fig)
@@ -518,79 +570,155 @@ def evaluate(
 
 
 # ─────────────────────────────────────────────────────────────────────────────
-# 多模型对比接口
+# 多模型对比
 # ─────────────────────────────────────────────────────────────────────────────
+
 def compare_models(
-    models: Dict[str, object],
+    models: Dict[str, str],
     test_loader,
     device: Union[str, torch.device],
-    output_dir: str = "eval_results",
-    **evaluate_kwargs,
-) -> Dict[str, EvaluationReport]:
-    """
-    对多个模型统一评估并生成雷达对比图。
+    output_dir: Union[str, Path],
+    save_vis_num: int,
+    dataset_name: str,
+    use_prompt_from_batch: bool,
+) -> List[EvaluationReport]:
+    """对两个模型做并排误差图对比，并返回每个模型的评估报告。"""
+    if len(models) != 2:
+        raise ValueError("compare_models 目前仅支持且要求 2 个模型进行并排误差图对比。")
 
-    Args:
-        models:          {model_name: sam_model} 字典
-        test_loader:     共享同一个测试集
-        device:          推理设备
-        output_dir:      输出根目录
-        **evaluate_kwargs: 传递给 evaluate() 的其他参数
+    device = torch.device(device)
+    output_path = Path(output_dir)
+    compare_vis_dir = output_path / "pairwise_error_maps"
+    compare_vis_dir.mkdir(parents=True, exist_ok=True)
 
-    Returns:
-        {model_name: EvaluationReport} 字典
+    model_items = list(models.items())
+    loaded_models: Dict[str, Any] = {}
 
-    Usage:
-        reports = compare_models(
-            models={
-                "SAM-Base":     sam_base,
-                "SAM-FineTune": sam_finetuned,
-            },
-            test_loader=test_loader,
-            device="cuda",
-            output_dir="eval_results",
-        )
-    """
-    reports: Dict[str, EvaluationReport] = {}
+    # 先加载两个模型，避免在测试循环中反复构建模型
+    for model_name, checkpoint_path in model_items:
+        valid_checkpoint_path = checkpoint_path if checkpoint_path and os.path.isfile(checkpoint_path) else None
+        use_hq_decoder = False
+        if valid_checkpoint_path is not None:
+            checkpoint = torch.load(valid_checkpoint_path, map_location="cpu")
+            state_dict = checkpoint["model_state_dict"] if isinstance(checkpoint, dict) and "model_state_dict" in checkpoint else checkpoint
+            use_hq_decoder = state_dict_has_hq_decoder(state_dict)
 
-    for model_name, model in models.items():
-        report = evaluate(
-            sam_model=model,
-            test_loader=test_loader,
-            device=device,
-            model_name=model_name,
-            output_dir=output_dir,
-            **evaluate_kwargs,
-        )
-        reports[model_name] = report
+        config = {
+            "model": {
+                "pretrained_checkpoint": "sam_for_road_diseases/finetune/vit_model/sam_vit_b_01ec64.pth",
+                "checkpoint": valid_checkpoint_path,
+                "model_type": "vit_b",
+                "use_hq_decoder": use_hq_decoder,
+            }
+        }
+        model = load_model(config).to(device)
+        model.eval()
+        loaded_models[model_name] = model
 
-    # ── 雷达图对比 ──
-    radar_path = Path(output_dir) / "model_comparison_radar.png"
-    _plot_comparison_radar(list(reports.values()), str(radar_path))
-    print(f"\n[INFO] 雷达对比图已保存: {radar_path.resolve()}")
+    metric_buckets: Dict[str, List[SampleMetrics]] = {name: [] for name, _ in model_items}
+    saved_vis = 0
+    global_idx = 0
 
-    # ── 打印对比表格 ──
-    metrics_to_show = [
-        ("mean_iou",          "IoU"),
-        ("mean_dice",         "Dice"),
-        ("mean_precision",    "Precision"),
-        ("mean_recall",       "Recall"),
-    ]
-    col_w = 14
-    header = f"  {'Metric':<18}" + "".join(f"{n:>{col_w}}" for n in reports.keys())
+    (name_a, _), (name_b, _) = model_items
+    model_a = loaded_models[name_a]
+    model_b = loaded_models[name_b]
+
     print(f"\n{'='*60}")
-    print("  多模型对比")
-    print(f"{'='*60}")
-    print(header)
-    print(f"  {'-'*(18 + col_w * len(reports))}")
-    for attr, label in metrics_to_show:
-        row = f"  {label:<18}"
-        for report in reports.values():
-            row += f"{getattr(report, attr):>{col_w}.4f}"
-        print(row)
+    print(f"  双模型误差图对比: {name_a} vs {name_b}")
+    print(f"  输出目录: {compare_vis_dir.resolve()}")
     print(f"{'='*60}\n")
 
+    with torch.no_grad():
+        for batch in tqdm.tqdm(test_loader, desc=f"Comparing [{name_a}] vs [{name_b}]"):
+            pred_a = sam_forward(model_a, batch, device, use_prompt_from_batch).to(device)
+            pred_b = sam_forward(model_b, batch, device, use_prompt_from_batch).to(device)
+
+            gt_masks = batch["mask"].to(device)
+            if gt_masks.ndim == 4:
+                gt_masks = gt_masks.squeeze(1)
+            gt_masks = gt_masks.bool()
+
+            image_ids = batch.get("image_id", [f"img_{global_idx + i}" for i in range(gt_masks.shape[0])])
+
+            for i in range(gt_masks.shape[0]):
+                image_id = str(image_ids[i] if i < len(image_ids) else f"img_{global_idx}")
+
+                pred_a_np = pred_a[i].cpu().numpy().astype(np.uint8)
+                pred_b_np = pred_b[i].cpu().numpy().astype(np.uint8)
+                gt_np = gt_masks[i].cpu().numpy().astype(np.uint8)
+
+                metrics_a = compute_all_metrics(pred_a_np, gt_np, image_id=image_id)
+                metrics_b = compute_all_metrics(pred_b_np, gt_np, image_id=image_id)
+                metric_buckets[name_a].append(metrics_a)
+                metric_buckets[name_b].append(metrics_b)
+
+                should_save = (save_vis_num == -1) or (saved_vis < save_vis_num)
+                if should_save and "image" in batch:
+                    image_np = denormalize_for_vis(batch["image"][i], model_a)
+                    save_path = compare_vis_dir / f"{image_id}_{name_a}_vs_{name_b}.png"
+                    visualize_error_map_comparison(
+                        image=image_np,
+                        gt_mask=gt_np,
+                        pred_mask_a=pred_a_np,
+                        pred_mask_b=pred_b_np,
+                        metrics_a=metrics_a,
+                        metrics_b=metrics_b,
+                        model_name_a=name_a,
+                        model_name_b=name_b,
+                        image_id=image_id,
+                        save_path=str(save_path),
+                    )
+                    saved_vis += 1
+
+                global_idx += 1
+
+            if save_vis_num != -1 and saved_vis >= save_vis_num:
+                # 已达到采样保存上限，继续跑完整指标即可；无需额外处理
+                pass
+
+    def _build_report(model_name: str, metrics_list: List[SampleMetrics]) -> EvaluationReport:
+        report = EvaluationReport(
+            model_name=model_name,
+            dataset_name=dataset_name,
+            evaluated_at=datetime.now().isoformat(),
+            total_images=len(metrics_list),
+            per_sample=[asdict(m) for m in metrics_list],
+        )
+
+        def _mean_std(attr: str) -> Tuple[float, float]:
+            vals = [getattr(m, attr) for m in metrics_list]
+            if not vals:
+                return 0.0, 0.0
+            return float(np.mean(vals)), float(np.std(vals))
+
+        for attr, (mean_field, std_field) in {
+            "iou": ("mean_iou", "std_iou"),
+            "dice": ("mean_dice", "std_dice"),
+            "clrecall": ("mean_clrecall", "std_clrecall"),
+            "precision": ("mean_precision", "std_precision"),
+            "recall": ("mean_recall", "std_recall"),
+            "f1": ("mean_f1", "std_f1"),
+            "specificity": ("mean_specificity", "std_specificity"),
+            "accuracy": ("mean_accuracy", "std_accuracy"),
+        }.items():
+            mean, std = _mean_std(attr)
+            setattr(report, mean_field, mean)
+            setattr(report, std_field, std)
+        return report
+
+    reports = [_build_report(name_a, metric_buckets[name_a]), _build_report(name_b, metric_buckets[name_b])]
+
+    # 保存对比报告与雷达图
+    report_path = output_path / "compare_report.json"
+    with open(report_path, "w", encoding="utf-8") as f:
+        json.dump([r.to_dict() for r in reports], f, ensure_ascii=False, indent=2)
+    _plot_comparison_radar(reports, str(output_path / "comparison_radar.png"))
+
+    print(f"[INFO] 并排误差图已保存: {compare_vis_dir.resolve()} (共 {saved_vis} 张)")
+    print(f"[INFO] 对比报告已保存: {report_path.resolve()}")
+
     return reports
+
 
 
 # ────────────────────────────────────────────────────────────────────────────
@@ -598,61 +726,30 @@ def compare_models(
 # ────────────────────────────────────────────────────────────────────────────
 def load_model(config):
     """加载 SAM 模型（支持 Trainer 保存的 checkpoint payload）。"""
-    model_config = config['model']
-    checkpoint_path = model_config.get('checkpoint', None)
-    pretrained_path = model_config.get(
-        'pretrained_checkpoint',
-        'sam_for_road_diseases/finetune/vit_model/sam_vit_b_01ec64.pth',
+    return load_sam_model(
+        config,
+        strict=False,
+        allow_pretrained_fallback=True,
     )
-    map_location = torch.device("cuda") if torch.cuda.is_available() else torch.device("cpu")
-    model_type = model_config['model_type']
-    use_hq_decoder = get_use_hq_decoder(config, False)
-
-    sam_model = sam_model_registry[model_type](checkpoint=pretrained_path)
-
-    if checkpoint_path:
-        checkpoint = torch.load(checkpoint_path, map_location=map_location)
-        state_dict = checkpoint['model_state_dict'] if isinstance(checkpoint, dict) and 'model_state_dict' in checkpoint else checkpoint
-        has_hq = state_dict_has_hq_decoder(state_dict)
-        sam_model, load_info, dropped_hq_keys = load_sam_state_dict_with_optional_hq(
-            sam_model,
-            state_dict,
-            use_hq_decoder=use_hq_decoder,
-            strict=False,
-        )
-        ckpt_kind = 'HQ-decoder' if has_hq else 'SAM'
-        print(f"Loaded fine-tuned {ckpt_kind} weights from {checkpoint_path}")
-        if dropped_hq_keys:
-            print(f"Ignored {dropped_hq_keys} HQ decoder keys because use_hq_decoder=False")
-    else:
-        if use_hq_decoder:
-            sam_model = upgrade_sam_mask_decoder(sam_model)
-        print(f"Loaded pretrained weights from {pretrained_path}")
-    print(f"Using {'CrackHQMaskDecoder' if use_hq_decoder else 'SAM MaskDecoder'} (use_hq_decoder={use_hq_decoder})")
-    return sam_model
 
 
 def create_dataloader(config, sam_model):
     """创建测试数据加载器"""
-    data_config = config['data']
-
-    test_dataset = SAMDataset(
-            annotation_file=data_config['annotations']['test'],
-            image_dir=data_config['image_dir'],
-            split='test',
-            image_size=data_config['image_size'],
-            sam_model=sam_model
-        )
-        
-    test_loader = DataLoader(
-        test_dataset,
-        batch_size= 4, # 根据显存调整
-        shuffle=True, # 测试时的顺序，如果想固定顺序可以改为 False
-        num_workers=data_config['num_workers'],
-        pin_memory=True # 根据系统和显卡情况调整，通常在使用 CUDA 时设置为 True 可以加速数据传输
+    test_loader = create_split_dataloader(
+        config,
+        sam_model,
+        "test",
+        batch_size=4,
+        shuffle=False,
+        drop_last=False,
+        require_annotations=True,
     )
+    if test_loader is None:
+        raise ValueError("test_loader should never be None when require_annotations=True")
 
     return test_loader
+
+
 
 
 if __name__ == "__main__":
@@ -703,6 +800,7 @@ if __name__ == "__main__":
                 "pretrained_checkpoint": "sam_for_road_diseases/finetune/vit_model/sam_vit_b_01ec64.pth",
                 "checkpoint": pth_dir + "/" + pth_file,
                 "model_type": "vit_b",
+                "use_hq_decoder": False, # 根据实际情况调整，是否使用 HQ decoder 结构
             }
         }
         sam_model = load_model(config)
@@ -718,14 +816,22 @@ if __name__ == "__main__":
             save_vis_num=20, # 每个模型保存的可视化结果数
         )
 
-    # ── 多模型对比 ──
-    # reports = compare_models(
-    #     models={
-    #         "SAM-Base":     sam_base,
-    #         "SAM-FineTune": finetuned_sam,
-    #     },
-    #     test_loader=test_loader,
-    #     device=device,
-    #     output_dir="eval_results",
-    #     save_vis_num=10,
-    # )
+    checkpoint_paths = [os.path.join(pth_dir, p) for p in pth_files]
+    valid_compare_paths = [p for p in checkpoint_paths if os.path.isfile(p)]
+    if len(valid_compare_paths) >= 2:
+        # ── 多模型对比 ──
+        compare_pair = valid_compare_paths[:2]
+        compare_models(
+            models={
+                Path(compare_pair[0]).stem: compare_pair[0],
+                Path(compare_pair[1]).stem: compare_pair[1],
+            },
+            test_loader=test_loader,
+            device=device,
+            output_dir="pths/test_res",
+            save_vis_num=20, # 每个模型保存的可视化结果数
+            dataset_name="crack_test",
+            use_prompt_from_batch=True,
+        )
+    else:
+        print("[INFO] Skip compare_models: need at least 2 valid checkpoint paths.")

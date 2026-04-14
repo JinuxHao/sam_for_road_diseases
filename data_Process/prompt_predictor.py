@@ -449,7 +449,7 @@ class PromptPredictor:
         top_k_bg: int = 6,
         num_single_bboxes: int = 3,
         num_aggregate_bboxes: int = 2,
-        min_area_threshold: int = 50,
+        min_area_threshold: int = 200,
     ) -> Dict[str, Union[List[List[float]], List[int], List[List[int]]]]:
         image = cv2.imread(image_path)
         if image is None:

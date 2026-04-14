@@ -85,18 +85,3 @@ def unify_size(subdir,img_dir,mask_dir,size=(1024, 1024)):
                 img.save(img_path)
                 mask.save(mask_path)
 
-if __name__ == "__main__":
-    # 数据路径
-    dir_path = "D:/Download/CodeSpace/SAM_Road_diseases/source/essence_data"
-
-    # 遍历每个子目录，只处理子目录中有images和masks文件夹的目录
-    for subdir in os.listdir(dir_path):
-        subdir_path = os.path.join(dir_path, subdir)
-        if os.path.isdir(subdir_path):
-            img_dir = os.path.join(subdir_path, "images")
-            mask_dir = os.path.join(subdir_path, "masks")
-            if os.path.exists(img_dir) and os.path.exists(mask_dir):
-                # unify_file(subdir, img_dir, mask_dir) # 统一文件命名
-                # process_mask(subdir,mask_dir) # 处理掩膜文件
-                unify_size(subdir, img_dir, mask_dir) # 统一图像尺寸
-

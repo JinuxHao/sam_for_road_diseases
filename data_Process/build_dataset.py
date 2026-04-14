@@ -186,7 +186,7 @@ if __name__ == "__main__":
                     top_k_bg=6, 
                     num_single_bboxes=3, # 每个实例生成的单一边界框数量
                     num_aggregate_bboxes=2, # 每个实例生成的聚合边界框数量
-                    min_area_threshold=50, # 实例最小面积阈值，单位为像素
+                    min_area_threshold=200, # 实例最小面积阈值，单位为像素
                 )
             except Exception as exc:
                 print(f"Failed to generate prompts for {image_path}: {exc}")

@@ -10,15 +10,24 @@ import json
 import os
 from datetime import datetime
 from typing import Any, Dict, Optional, Tuple, Protocol, Iterable
-import numpy as np
 import torch
 import torch.optim as optim
-from torch.utils.tensorboard.writer import SummaryWriter
+try:
+    from torch.utils.tensorboard.writer import SummaryWriter # type: ignore
+except ModuleNotFoundError:
+    class SummaryWriter:  
+        def __init__(self, *args: Any, **kwargs: Any) -> None:
+            pass
+
+        def add_scalar(self, *args: Any, **kwargs: Any) -> None:
+            pass
+
+        def close(self) -> None:
+            pass
 from tqdm import tqdm
 from torch.nn import functional as F
-import sys
-sys.path.append(os.path.dirname(os.path.abspath(__file__))) # 添加当前目录到系统
-from clDice import clDice_loss
+from losses import composite_seg_loss
+from sam_infer import sanitize_prompts_batch
 
 
 # 静态检查模块
@@ -239,90 +248,9 @@ class SAMTrainer:
     # -------------------------
     # Metrics & Loss ：
     # -------------------------
-    def BCE_loss(self, pred, target):
-        """二分类交叉熵损失（输入为logits）"""
-        return F.binary_cross_entropy_with_logits(pred, target)
-    
-
-    def dice_loss(self, pred, target, smooth=1e-7):
-        """
-        标准Dice损失（适用于二值分割，输入为logits）
-        """
-        pred = torch.sigmoid(pred)
-
-        pred_flat = pred.view(-1)
-        target_flat = target.view(-1)
-
-        intersection = (pred_flat * target_flat).sum()
-        union = pred_flat.sum() + target_flat.sum()
-        dice = (2. * intersection + smooth) / (union + smooth)
-
-        return 1 - dice
-    
-
-    def iou_loss(self, pred, target, smooth=1e-7):
-        pred = torch.sigmoid(pred)
-        intersection = (pred * target).sum()
-        union = pred.sum() + target.sum() - intersection
-        iou = (intersection + smooth) / (union + smooth)
-        return 1 - iou
-
-
-    def focal_loss(self, pred, target, alpha=0.7, gamma=2.0, smooth=1e-7):
-        """
-        Focal Loss（适用于极度不平衡分割，输入为logits）
-        alpha: 正样本权重
-        gamma: 难易样本调节因子
-        """
-        pred_prob = torch.sigmoid(pred)
-        pt = pred_prob * target + (1 - pred_prob) * (1 - target)
-        focal_weight = alpha * target + (1 - alpha) * (1 - target)
-        loss = -focal_weight * (1 - pt) ** gamma * torch.log(pt + smooth)
-        mean_loss = loss.mean() # 返回平均损失，保持数值稳定性
-
-        return mean_loss
-
-    def tversky_loss(self, pred, target, smooth=1e-7):
-        """
-        Tversky Loss（适用于前景稀疏、需要控制 FP/FN 权衡的二值分割）
-        输入为 logits，内部会 sigmoid 转概率后计算。
-        Tversky Loss 是 Dice Loss 的推广，通过 alpha/beta 参数控制 FP/FN
-        recall 较高时（FP 需要更重惩罚）适合 alpha > beta；
-        precision 较高时（FN 需要更重惩罚）适合 alpha < beta。
-        """
-        alpha = 0.75
-        beta = 0.25
-        pred = torch.sigmoid(pred)
-
-        pred_flat = pred.view(-1)
-        target_flat = target.view(-1)
-
-        tp = (pred_flat * target_flat).sum()
-        fp = (pred_flat * (1 - target_flat)).sum()
-        fn = ((1 - pred_flat) * target_flat).sum()
-
-        tversky = (tp + smooth) / (
-            tp + alpha * fp + beta * fn + smooth
-        )
-        return 1 - tversky
-
-
-    def total_loss(self, pred, target):
-        # bce_loss = self.BCE_loss(pred, target)
-        focal_loss = self.focal_loss(pred, target)
-        dice_loss = self.dice_loss(pred, target)
-        # iou_loss = self.iou_loss(pred, target)
-        cldice_loss = clDice_loss(pred, target)
-        tversky_loss = self.tversky_loss(pred, target)
-
-        total_loss = (
-            0.3 * focal_loss +
-            0.2 * dice_loss +
-            0.25 * cldice_loss +
-            0.25 * tversky_loss
-        )
-
-        return total_loss
+    @staticmethod
+    def total_loss(pred: torch.Tensor, target: torch.Tensor) -> torch.Tensor:
+        return composite_seg_loss(pred, target)
 
     @staticmethod
     def compute_segmentation_metrics(
@@ -355,55 +283,25 @@ class SAMTrainer:
     # -------------------------
     # Prompt sanitize & forward：提示输入对齐 SAM prompt_encoder，前向过程统一处理输入并返回 logits 和 gt_mask
     # -------------------------
-    @staticmethod
-    def _to_tensor(x: Any) -> torch.Tensor:
-        """将输入转换为 PyTorch 张量，支持多种输入类型。"""
-        if torch.is_tensor(x): # 如果已经是张量，直接返回
-            return x
-        if isinstance(x, np.ndarray): # 如果是 numpy 数组，使用 torch.from_numpy 转换为张量
-            return torch.from_numpy(x)
-        return torch.tensor(x)
-
-    def _sanitize_prompts(self,
-        point_coords: Any,
-        point_labels: Any,
-        bbox: Any,
-        device: torch.device,
-        ) -> Tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
-        """将输入的提示（点坐标、点标签、边界框）转换为适合 SAM prompt_encoder 的格式，并移动到指定设备。"""
-
-        point_coords_t = self._to_tensor(point_coords).to(device=device, dtype=torch.float32)
-        point_labels_t = self._to_tensor(point_labels).to(device=device, dtype=torch.int64)
-        bbox_t = self._to_tensor(bbox).to(device=device, dtype=torch.float32)
-
-        if point_coords_t.dim() == 2 and point_coords_t.size(-1) == 2:
-            point_coords_t = point_coords_t.unsqueeze(1)  # [B,1,2]
-        if point_labels_t.dim() == 1:
-            point_labels_t = point_labels_t.unsqueeze(1)  # [B,1]
-
-        if bbox_t.dim() == 1 and bbox_t.numel() == 4:
-            bbox_t = bbox_t.view(1, 4)
-
-        return point_coords_t, point_labels_t, bbox_t
-
     def _forward_batch(self, batch: Dict[str, Any]) -> Tuple[torch.Tensor, torch.Tensor]:
         """对单个 batch 做一次前向，返回 (logits_1024, gt_mask_1024)。"""
 
         image = batch['image'].to(self.device)  # [B,3,1024,1024]
         gt_mask = batch['mask'].to(self.device)  # [B,1,1024,1024]
 
-        point_coords, point_labels, bbox = self._sanitize_prompts(
-            batch['point_coords'],
-            batch['point_labels'],
-            batch['bbox'],
-            self.device,
+        point_coords, point_labels, bbox = sanitize_prompts_batch(
+            point_coords=batch['point_coords'],
+            point_labels=batch['point_labels'],
+            boxes=batch['bbox'],
+            device=self.device,
         )
+        points = (point_coords, point_labels) if (point_coords is not None and point_labels is not None) else None
 
         # image_encoder 输出: [B,256,64,64]
         image_embeddings = self.model.image_encoder(image)
 
         sparse_embeddings, dense_embeddings = self.model.prompt_encoder(
-            points=(point_coords, point_labels),
+            points=points,
             boxes=bbox,
             masks=None,
         )

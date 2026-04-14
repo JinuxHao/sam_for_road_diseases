@@ -22,7 +22,7 @@ class SAMDataset(Dataset):
         split="train",
         image_size=1024,
         sam_model=None,
-        num_prompt_points=7, # 每个样本的提示点数量（正负点总和）；
+        num_prompt_points=10, # 每个样本的提示点数量（正负点总和）；
                              #训练时会随机选择，验证/测试时会优先使用注释中的点并补齐到指定数量
     ):
         self.annotation_file = annotation_file

@@ -1,6 +1,5 @@
 import sys
 import os
-from sympy import true
 import torch
 import cv2
 import numpy as np
@@ -17,7 +16,6 @@ from PyQt6.QtCore import (
 
 # =============================================================================
 # 路径与参数设置
-SAM_PATH = "segment_anything"
 CHECKPOINTS_PATH = "finetune/runs/best_model.pth" # 默认不加载预训练权重，用户可通过“选择模型”按钮加载
 MODEL_TYPE = "vit_b"
 # =============================================================================
@@ -29,54 +27,10 @@ ICONS_ROOT = os.path.join(UI_ROOT, "assets", "icons")
 if PROJECT_ROOT not in sys.path:
     sys.path.insert(0, PROJECT_ROOT)
 
-#导入SAM相关模块
-sys.path.append(SAM_PATH)
-from segment_anything import sam_model_registry, SamPredictor #type: ignore
-from finetune.crack_hq_decoder import (
-    get_use_hq_decoder,
-    load_sam_state_dict_with_optional_hq,
-    state_dict_has_hq_decoder,
-)
-
-def load_model(config):
-    """根据配置加载 SAM 模型，并升级为 CrackHQ decoder 版本。"""
-    model_config = config['model']
-
-    model_type = model_config.get('model_type', 'vit_b')
-    ckpt_path = model_config['checkpoint']
-    use_hq_decoder = get_use_hq_decoder(config,true)
-
-    payload = torch.load(ckpt_path, map_location='cuda' if torch.cuda.is_available() else 'cpu')
-    if 'model_state_dict' in payload:
-        state_dict = payload['model_state_dict']
-    else:
-        state_dict = payload
-        
-    has_hq = state_dict_has_hq_decoder(state_dict)
-
-    sam_model = sam_model_registry[model_type](checkpoint=None)
-
-    sam_model, load_info, dropped_hq_keys = load_sam_state_dict_with_optional_hq(
-        sam_model,
-        state_dict,
-        use_hq_decoder=use_hq_decoder,
-        strict=False,
-    )
-    ckpt_kind = 'HQ-decoder' if has_hq else 'SAM'
-    print(f'Loaded {ckpt_kind} weights from: {ckpt_path}')
-    if dropped_hq_keys:
-        print(f'Ignored {dropped_hq_keys} HQ decoder keys because use_hq_decoder=False')
-
-    if load_info.missing_keys or load_info.unexpected_keys:
-        print(
-            'Checkpoint load info - '
-            f'missing: {len(load_info.missing_keys)}, '
-            f'unexpected: {len(load_info.unexpected_keys)}'
-        )
-
-    print(f"Using {'CrackHQMaskDecoder' if use_hq_decoder else 'SAM MaskDecoder'} (use_hq_decoder={use_hq_decoder})")
-
-    return sam_model
+# 导入 SAM 相关模块
+from finetune.runtime import ensure_project_imports, load_sam_model
+ensure_project_imports(__file__)
+from segment_anything import SamPredictor #type: ignore
 
 
 # 集成本地训练好的SAM模型
@@ -85,40 +39,24 @@ class DiseaseDetectionModel:
         
         self.model_type = model_type
         self.device = torch.device('cuda' if torch.cuda.is_available() else 'cpu')
+        if not sam_checkpoint:
+            raise ValueError("No checkpoint path provided.")
 
-        original_sam = sam_model_registry[model_type](checkpoint=None) # 先不加载权重，获取原始模型结构
-
-        if sam_checkpoint:
-            ckpt_path = sam_checkpoint if os.path.isabs(sam_checkpoint) else os.path.join(PROJECT_ROOT, sam_checkpoint)
-            payload = torch.load(ckpt_path, map_location=self.device)
-            state_dict = payload["model_state_dict"] if isinstance(payload, dict) and "model_state_dict" in payload else payload
-            has_hq = state_dict_has_hq_decoder(state_dict)
-            sam_model, load_info, dropped_hq_keys = load_sam_state_dict_with_optional_hq(
-                original_sam,
-                state_dict,
-                use_hq_decoder=use_hq_decoder,
-                strict=False,
-            )
-            ckpt_kind = 'HQ-decoder' if has_hq else 'SAM'
-            print(f'Loaded {ckpt_kind} weights from: {ckpt_path}')
-            if dropped_hq_keys:
-                print(f'Ignored {dropped_hq_keys} HQ decoder keys because use_hq_decoder=False')
-
-            if load_info.missing_keys or load_info.unexpected_keys:
-                print(
-                    'Checkpoint load info - '
-                    f'missing: {len(load_info.missing_keys)}, '
-                    f'unexpected: {len(load_info.unexpected_keys)}'
-                )
-
-            print(f"Using {'CrackHQMaskDecoder' if use_hq_decoder else 'SAM MaskDecoder'} (use_hq_decoder={use_hq_decoder})")
-
-            self.sam = sam_model
-
-            self.sam.to(self.device)
-            self.predictor = SamPredictor(self.sam)
-        else:
-            print("No checkpoint path provided, using uninitialized SAM model.")
+        ckpt_path = sam_checkpoint if os.path.isabs(sam_checkpoint) else os.path.join(PROJECT_ROOT, sam_checkpoint)
+        model_cfg = {
+            "model": {
+                "model_type": model_type,
+                "checkpoint": ckpt_path,
+                "use_hq_decoder": bool(use_hq_decoder),
+            }
+        }
+        self.sam = load_sam_model(
+            model_cfg,
+            strict=False,
+            allow_pretrained_fallback=False,
+        )
+        self.sam.to(self.device)
+        self.predictor = SamPredictor(self.sam)
 
 
 

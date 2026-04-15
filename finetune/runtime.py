@@ -1,4 +1,7 @@
-"""Shared runtime helpers for finetune train/eval entrypoints."""
+"""Shared runtime helpers for finetune train/eval entrypoints.
+- 负责加载SAM模型权重（支持可选的CrackHQMaskDecoder权重和预训练权重回退）。
+- 负责创建训练/验证/测试DataLoader，自动处理缺失注释文件的情况（训练时抛出错误，评测时返回None）。
+- 简化train.py和eval.py中的代码，集中处理模型加载和数据加载的复杂性，同时提供清晰的错误处理和用户反馈。"""
 
 from __future__ import annotations
 
@@ -43,7 +46,7 @@ def load_sam_model(
     """
 
     from segment_anything import sam_model_registry  # type: ignore
-    from crack_hq_decoder import (
+    from finetune.crack_hq_decoder import (
         get_use_hq_decoder,
         load_sam_state_dict_with_optional_hq,
         state_dict_has_hq_decoder,

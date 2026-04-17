@@ -13,10 +13,8 @@ import torch
 from torch.utils.data import DataLoader
 
 
-def ensure_project_imports(current_file: str) -> str:
+def ensure_project_imports(project_root: str) -> str:
     """验证并设置 sys.path 以确保项目模块可导入。返回项目根目录路径。"""
-    current_dir = os.path.dirname(os.path.abspath(current_file))
-    project_root = os.path.dirname(current_dir)
     segment_anything_dir = os.path.join(project_root, "segment_anything")
 
     if project_root not in sys.path:
@@ -26,7 +24,7 @@ def ensure_project_imports(current_file: str) -> str:
     return project_root
 
 
-def _extract_state_dict(payload: Any) -> Dict[str, Any]:
+def extract_state_dict(payload: Any) -> Dict[str, Any]:
     """提取checkpoint payload中的state_dict，支持多种格式（直接state_dict或包含在字典中的state_dict）。"""
     if isinstance(payload, dict) and "model_state_dict" in payload:
         return payload["model_state_dict"]
@@ -46,7 +44,7 @@ def load_sam_model(
     """
 
     from segment_anything import sam_model_registry  # type: ignore
-    from finetune.crack_hq_decoder import (
+    from finetune.components.crack_hq_decoder import (
         get_use_hq_decoder,
         load_sam_state_dict_with_optional_hq,
         state_dict_has_hq_decoder,
@@ -63,7 +61,7 @@ def load_sam_model(
 
     if checkpoint_path:
         payload = torch.load(checkpoint_path, map_location=map_location)
-        state_dict = _extract_state_dict(payload)
+        state_dict = extract_state_dict(payload)
         has_hq = state_dict_has_hq_decoder(state_dict)
 
         sam_model = sam_model_registry[model_type](checkpoint=None)
@@ -106,7 +104,7 @@ def create_split_dataloader(
     *,
     batch_size: int,
     shuffle: bool,
-    drop_last: bool,
+    drop_last: bool, 
     require_annotations: bool,
 ) -> Optional[DataLoader]:
     """对于指定数据集split创建DataLoader，自动处理缺失注释文件的情况。

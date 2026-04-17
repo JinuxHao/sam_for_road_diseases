@@ -1,6 +1,7 @@
 # dir 不需要提交的目录
 finetune/runs
 finetune/vit_model
+finetune/testdata
 
 .nfs*
 

@@ -5,7 +5,7 @@ from __future__ import annotations
 import torch
 from torch.nn import functional as F
 
-from clDice import clDice_loss
+from finetune.components.clDice import clDice_loss
 
 
 def dice_loss(logits: torch.Tensor, target: torch.Tensor, smooth: float = 1e-7) -> torch.Tensor:
@@ -62,9 +62,9 @@ def tversky_loss(
 def composite_seg_loss(logits: torch.Tensor, target: torch.Tensor) -> torch.Tensor:
     return (
         0.3 * focal_loss(logits, target)
-        + 0.2 * dice_loss(logits, target)
-        + 0.25 * clDice_loss(logits, target)
-        + 0.25 * tversky_loss(logits, target)
+        + 0.3 * dice_loss(logits, target)
+        + 0.2 * clDice_loss(logits, target)
+        + 0.2 * tversky_loss(logits, target)
     )
 
 

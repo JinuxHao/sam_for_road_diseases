@@ -3,7 +3,7 @@ import yaml
 import os
 
 from trainer import SAMTrainer  # 导入训练器
-from runtime import create_standard_dataloaders, ensure_project_imports, load_sam_model
+from finetune.components.runtime import create_standard_dataloaders, ensure_project_imports, load_sam_model
 
 ensure_project_imports(__file__)
 

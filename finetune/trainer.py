@@ -26,8 +26,12 @@ except ModuleNotFoundError:
             pass
 from tqdm import tqdm
 from torch.nn import functional as F
-from losses import composite_seg_loss
-from sam_infer import sanitize_prompts_batch
+
+import sys 
+# 将sam_for_road_diseases目录添加到 sys.path，确保模块可导入
+sys.path.append("sam_for_road_diseases")
+from finetune.components.losses import composite_seg_loss
+from finetune.components.sam_infer import sanitize_prompts_batch
 
 
 # 静态检查模块

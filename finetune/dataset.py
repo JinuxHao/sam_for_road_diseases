@@ -74,7 +74,12 @@ class SAMDataset(Dataset):
     def get_transforms(self):
         if self.split == "train":
             transforms = [
-                A.Resize(self.image_size, self.image_size),
+                A.LongestMaxSize(max_size=self.image_size),
+                A.PadIfNeeded(
+                    min_height=self.image_size,
+                    min_width=self.image_size,
+                    border_mode=cv2.BORDER_CONSTANT,
+                ),
                 A.HorizontalFlip(p=0.5),
                 A.VerticalFlip(p=0.5),
                 A.RandomRotate90(p=0.5),
@@ -92,7 +97,12 @@ class SAMDataset(Dataset):
             ]
         else:
             transforms = [
-                A.Resize(self.image_size, self.image_size),
+                A.LongestMaxSize(max_size=self.image_size),
+                A.PadIfNeeded(
+                    min_height=self.image_size,
+                    min_width=self.image_size,
+                    border_mode=cv2.BORDER_CONSTANT,
+                ),
                 A.Normalize(
                     mean=self.pixel_mean_01,
                     std=self.pixel_std_01,
@@ -141,7 +151,11 @@ class SAMDataset(Dataset):
         original_size = image.shape[:2]
 
         mask = self.decode_mask(ann, original_size)
-        point_coords, point_labels = self.get_point_prompts(ann, mask)
+        point_coords, point_labels = self.get_point_prompts(
+            ann,
+            mask,
+            num_points=self.num_prompt_points,
+        )
         point_coords, point_labels = self.select_prompt_points(
             point_coords,
             point_labels,
@@ -215,6 +229,12 @@ class SAMDataset(Dataset):
 
         if isinstance(segmentation, dict) and "counts" in segmentation:
             mask = mask_utils.decode(segmentation)  # type: ignore
+            # pycocotools 可能返回 HxWx1 或 HxWxN，这里统一为单通道二值掩码
+            if mask.ndim == 3:
+                if mask.shape[-1] == 1:
+                    mask = mask[:, :, 0]
+                else:
+                    mask = (np.max(mask, axis=2) > 0).astype(np.uint8)
         elif isinstance(segmentation, list) and len(segmentation) > 0:
             mask = np.zeros((image_size[0], image_size[1]), dtype=np.uint8)
             for poly in segmentation:
@@ -225,7 +245,18 @@ class SAMDataset(Dataset):
             x, y, w, h = map(int, ann["bbox"])
             mask[y : y + h, x : x + w] = 1
 
-        return mask.astype(np.uint8)
+        mask = (mask > 0).astype(np.uint8)
+
+        # 对齐到当前图像大小，避免 Albumentations 因 image/mask 高宽不一致报错
+        if mask.shape[:2] != tuple(image_size):
+            mask = cv2.resize(
+                mask,
+                (int(image_size[1]), int(image_size[0])),
+                interpolation=cv2.INTER_NEAREST,
+            )
+            mask = (mask > 0).astype(np.uint8)
+
+        return mask
 
     def get_bbox_prompt(self, ann):
         if "bbox_prompt" in ann:
@@ -256,20 +287,13 @@ class SAMDataset(Dataset):
         point_labels = point_labels[:k]
 
         if k == 0:
-            return self.pad_prompt_points(
+            return (
                 np.empty((0, 2), dtype=np.float32),
                 np.empty((0,), dtype=np.int64),
-                target_size=target_size,
-                image_hw=(self.image_size, self.image_size),
             )
 
         if k <= target_size:
-            return self.pad_prompt_points(
-                point_coords,
-                point_labels,
-                target_size=target_size,
-                image_hw=(self.image_size, self.image_size),
-            )
+            return point_coords, point_labels
 
         pos_idx = np.where(point_labels == 1)[0].tolist()
         neg_idx = np.where(point_labels == 0)[0].tolist()
@@ -367,95 +391,4 @@ class SAMDataset(Dataset):
         indices = np.random.permutation(len(points_xy))
         return points_xy[indices], labels[indices]
 
-# def vis_sample(sample):
-#     """可视化SAMDataset中的一个样本，显示图像、掩码、提示点和边界框。"""
 
-#     image = sample["image"].permute(1, 2, 0).detach().cpu().numpy().astype(np.float32)
-#     mean01 = np.asarray(dataset.pixel_mean_01, dtype=np.float32).reshape(1, 1, 3)
-#     std01 = np.asarray(dataset.pixel_std_01, dtype=np.float32).reshape(1, 1, 3)
-#     image = np.clip(image * std01 + mean01, 0.0, 1.0)
-
-#     mask = sample["mask"].squeeze(0).detach().cpu().numpy().astype(np.float32)
-#     point_coords = np.asarray(sample["point_coords"], dtype=np.float32).reshape(-1, 2)
-#     point_labels = np.asarray(sample["point_labels"], dtype=np.int64).reshape(-1)
-#     bbox = np.asarray(sample["bbox"], dtype=np.float32).reshape(-1)
-
-#     fig, ax = plt.subplots(figsize=(10, 10))
-#     ax.imshow(image)
-
-#     # 仅在前景区域叠置 GT 掩膜
-#     mask_overlay = np.ma.masked_where(mask <= 0.5, mask)
-#     ax.imshow(mask_overlay, cmap="Greens", alpha=0.45, interpolation="nearest")
-
-#     pos = point_labels == 1
-#     neg = point_labels == 0
-#     ign = point_labels < 0
-
-#     if np.any(pos):
-#         ax.scatter(
-#             point_coords[pos, 0],
-#             point_coords[pos, 1],
-#             s=70,
-#             c="lime",
-#             marker="o",
-#             edgecolors="black",
-#             linewidths=0.8,
-#             label="Positive points",
-#         )
-#     if np.any(neg):
-#         ax.scatter(
-#             point_coords[neg, 0],
-#             point_coords[neg, 1],
-#             s=70,
-#             c="red",
-#             marker="x",
-#             linewidths=1.6,
-#             label="Negative points",
-#         )
-#     if np.any(ign):
-#         ax.scatter(
-#             point_coords[ign, 0],
-#             point_coords[ign, 1],
-#             s=40,
-#             c="yellow",
-#             marker=".",
-#             alpha=0.6,
-#             label="Ignored points",
-#         )
-
-#     if bbox.size == 4:
-#         x0, y0, x1, y1 = bbox.tolist()
-#         ax.add_patch(
-#             Rectangle(
-#                 (x0, y0),
-#                 max(1.0, x1 - x0),
-#                 max(1.0, y1 - y0),
-#                 fill=False,
-#                 edgecolor="cyan",
-#                 linewidth=2,
-#                 label="BBox prompt",
-#             )
-#         )
-
-#     image_id = sample["image_id"].item() if torch.is_tensor(sample["image_id"]) else sample["image_id"]
-#     ann_id = sample["annotation_id"].item() if torch.is_tensor(sample["annotation_id"]) else sample["annotation_id"]
-#     ax.set_title(f"Sample visualization | image_id={image_id}, ann_id={ann_id}")
-#     ax.axis("off")
-#     ax.legend(loc="upper right")
-#     plt.tight_layout()
-#     plt.show()
-
-if __name__ == "__main__":
-    import matplotlib.pyplot as plt
-    from matplotlib.patches import Rectangle
-
-    dataset = SAMDataset(
-        annotation_file="D:/Download/CodeSpace/SAM_Road_diseases/dataset_with_prompt/annotations/test.json",
-        image_dir="D:/Download/CodeSpace/SAM_Road_diseases/dataset_with_prompt/images",
-        split="test",
-        image_size=1024,
-        num_prompt_points=7,
-    )
-
-    sample = dataset[0]
-    # vis_sample(sample)

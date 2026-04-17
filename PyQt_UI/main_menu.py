@@ -28,7 +28,7 @@ if PROJECT_ROOT not in sys.path:
     sys.path.insert(0, PROJECT_ROOT)
 
 # 导入 SAM 相关模块
-from finetune.runtime import ensure_project_imports, load_sam_model
+from finetune.components.runtime import ensure_project_imports, load_sam_model
 ensure_project_imports(__file__)
 from segment_anything import SamPredictor #type: ignore
 

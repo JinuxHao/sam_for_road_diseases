@@ -1,0 +1,25 @@
+data:
+  "image_dir": "D:\\Download\\CodeSpace\\SAM_Road_diseases\\dataset_with_prompt\\images"
+  "mask_dir": "D:\\Download\\CodeSpace\\SAM_Road_diseases\\dataset_with_prompt\\masks"
+  # "annotation_file": "D:/Download/CodeSpace/SAM_Road_diseases/test.json"
+  "annotation_dir": "D:/Download/CodeSpace/SAM_Road_diseases/dataset_with_prompt/annotations"
+  "num_workers": 2
+
+model:
+  "pretrained_checkpoint": "finetune/vit_model/sam_vit_b_01ec64.pth"
+  "checkpoint": "finetune/runs/best_model.pth"
+  "model_type": "vit_b"
+  "use_hq_decoder": true
+
+visualization:
+  "save_dir": "finetune/eval/outputs"
+  "save_figure": true
+  "show_figure": false
+  "max_samples": 40
+  "seed": 110
+  "use_points": true
+  "use_box": true
+
+save_dir: "D:\\Download\\CodeSpace\\GitFiles\\sam_for_road_diseases\\finetune\\testdata"
+
+        

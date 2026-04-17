@@ -67,10 +67,10 @@ class PromptPredictor:
         full_mask: np.ndarray,
         image_shape: Tuple[int, int],
         fg_sample_num: int = 100,
-        bg_sample_num: int = 50,
-        bg_margin: int = 20,
-        hard_bg_margin: int = 12,
-        hard_bg_ratio: float = 0.7, # 困难负样本占背景样本的比例
+        bg_sample_num: int = 100,
+        bg_margin: int = 50, #简单背景点与前景的最小距离，单位像素 
+        hard_bg_margin: int = 20, # 困难背景点与前景的最大距离，单位像素 
+        hard_bg_ratio: float = 0.5, # 困难负样本占背景样本的比例
     ) -> Tuple[np.ndarray, np.ndarray]:
         # 先基于 mask 采样候选点，后续再结合 image embeddings 做质量筛选。
         all_fg_coords = []
@@ -219,10 +219,10 @@ class PromptPredictor:
             # 前景点分数近似：
             # score_fg = sim(e, fg_proto) - sim(e, bg_proto) + interior_bonus
             scores[fg_mask] = (
-                0.55 * sim_to_fg[fg_mask]
-                - 0.20 * sim_to_bg[fg_mask]
-                + 0.25 * fg_depth[fg_mask]
-                + 0.10 * saliency[fg_mask]
+                sim_to_fg[fg_mask]
+                - sim_to_bg[fg_mask]
+                + 0.2 * fg_depth[fg_mask]
+                + 0.1 * saliency[fg_mask]
             )
 
         if bg_mask.sum() > 0:
@@ -231,12 +231,42 @@ class PromptPredictor:
             # 这里近似：
             # score_bg = sim(e, fg_proto) + boundary_bonus + confusion_bonus
             scores[bg_mask] = (
-                0.35 * sim_to_bg[bg_mask]
-                + 0.35 * sim_to_fg[bg_mask]
-                + 0.20 * boundary_hardness
-                + 0.10 * saliency[bg_mask]
+                sim_to_bg[bg_mask]
+                + 0.3 * sim_to_fg[bg_mask]
+                + 0.2 * boundary_hardness
+                + 0.1 * saliency[bg_mask]
             )
         return scores
+
+    def score_easy_background_points(
+        self,
+        sam_predictor,
+        bg_points: np.ndarray,
+        full_mask: np.ndarray,
+    ) -> np.ndarray:
+        """简单背景点评分：仅使用背景原型相似度与离前景边界距离。"""
+        if len(bg_points) == 0:
+            return np.empty((0,), dtype=np.float32)
+
+        point_embeddings = self.get_point_embeddings(sam_predictor, bg_points)
+        if len(point_embeddings) == 0:
+            return np.empty((0,), dtype=np.float32)
+
+        point_embeddings_norm = self._l2_normalize(point_embeddings)
+        bg_proto = self._l2_normalize(point_embeddings.mean(axis=0, keepdims=True))[0]
+        sim_to_bg = point_embeddings_norm @ bg_proto
+
+        bg_dist = cv2.distanceTransform((255 - full_mask).astype(np.uint8), cv2.DIST_L2, 5)
+        point_xy = np.round(bg_points).astype(int)
+        point_xy[:, 0] = np.clip(point_xy[:, 0], 0, full_mask.shape[1] - 1)
+        point_xy[:, 1] = np.clip(point_xy[:, 1], 0, full_mask.shape[0] - 1)
+
+        bg_depth = np.asarray([bg_dist[y, x] for x, y in point_xy], dtype=np.float32)
+        bg_depth = bg_depth / max(1.0, float(bg_depth.max()))
+
+        # 简单背景点更关注“像背景”且“离前景边界更远”。
+        scores = 0.7 * sim_to_bg + 0.3 * bg_depth
+        return scores.astype(np.float32)
 
     @staticmethod
     def select_diverse_points(
@@ -284,10 +314,12 @@ class PromptPredictor:
         top_k_bg: int = 2,
         fg_min_distance: float = 35.0,
         bg_min_distance: float = 25.0,
+        easy_bg_ratio: float = 0.5,
     ) -> Tuple[np.ndarray, np.ndarray]:
         if len(candidate_points) == 0:
             return np.empty((0, 2), dtype=np.float32), np.empty((0,), dtype=np.int64)
 
+        #  基于特征相似度、空间位置等综合评分，对候选点进行质量筛选，保留前景和背景的高质量点。
         point_scores = self.score_candidate_points(
             sam_predictor=sam_predictor,
             candidate_points=candidate_points,
@@ -316,19 +348,53 @@ class PromptPredictor:
             )
             high_quality_fg = fg_points[selected_fg_idx]
 
-        # ========= 背景点：保持原逻辑 =========
+        # ========= 背景点：困难背景 + 简单背景 =========
         high_quality_bg = np.empty((0, 2), dtype=np.float32)
         if bg_mask.sum() > 0:
             bg_scores = point_scores[bg_mask]
             bg_points = candidate_points[bg_mask]
 
-            top_bg_idx = self.select_diverse_points(
-                points=bg_points,
-                scores=bg_scores,
-                top_k=min(top_k_bg, len(bg_scores)),
-                min_distance=bg_min_distance,
-            )
-            high_quality_bg = bg_points[top_bg_idx]
+            target_bg_num = min(top_k_bg, len(bg_scores))
+            easy_bg_ratio = float(np.clip(easy_bg_ratio, 0.0, 1.0))
+            easy_bg_num = int(round(target_bg_num * easy_bg_ratio))
+            hard_bg_num = target_bg_num - easy_bg_num
+
+            selected_bg_indices: List[int] = []
+
+            if hard_bg_num > 0:
+                hard_bg_idx = self.select_diverse_points(
+                    points=bg_points,
+                    scores=bg_scores,
+                    top_k=min(hard_bg_num, len(bg_scores)),
+                    min_distance=bg_min_distance,
+                )
+                selected_bg_indices.extend(hard_bg_idx.tolist())
+
+            remaining_easy_num = target_bg_num - len(selected_bg_indices)
+            if remaining_easy_num > 0:
+                remaining_mask = np.ones(len(bg_points), dtype=bool)
+                if selected_bg_indices:
+                    remaining_mask[np.asarray(selected_bg_indices, dtype=np.int64)] = False
+
+                remaining_bg_points = bg_points[remaining_mask]
+                if len(remaining_bg_points) > 0:
+                    easy_scores = self.score_easy_background_points(
+                        sam_predictor=sam_predictor,
+                        bg_points=remaining_bg_points,
+                        full_mask=full_mask,
+                    )
+                    easy_local_idx = self.select_diverse_points(
+                        points=remaining_bg_points,
+                        scores=easy_scores,
+                        top_k=min(remaining_easy_num, len(remaining_bg_points)),
+                        min_distance=bg_min_distance,
+                    )
+                    remaining_global_idx = np.where(remaining_mask)[0]
+                    selected_bg_indices.extend(remaining_global_idx[easy_local_idx].tolist())
+
+            if selected_bg_indices:
+                selected_bg_indices = sorted(set(int(i) for i in selected_bg_indices))
+                high_quality_bg = bg_points[np.asarray(selected_bg_indices, dtype=np.int64)]
 
         if len(high_quality_fg) + len(high_quality_bg) == 0:
             return np.empty((0, 2), dtype=np.float32), np.empty((0,), dtype=np.int64)

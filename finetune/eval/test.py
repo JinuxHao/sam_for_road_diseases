@@ -11,7 +11,7 @@ from typing import Any, Dict, List, Optional, Tuple, Union
 from dataclasses import dataclass, field, asdict
 from datetime import datetime
 
-from runtime import (
+from finetune.components.runtime import (
     create_split_dataloader,
     ensure_project_imports,
     load_sam_model,
@@ -19,9 +19,9 @@ from runtime import (
 
 ensure_project_imports(__file__)
 
-from crack_hq_decoder import state_dict_has_hq_decoder
-from clDice import skeleton_recall_precision  # 导入 clDice 指标计算函数
-from sam_infer import sam_forward_batch
+from finetune.components.crack_hq_decoder import state_dict_has_hq_decoder
+from finetune.components.clDice import skeleton_recall_precision  # 导入 clDice 指标计算函数
+from finetune.components.sam_infer import sam_forward_batch
 
 
 

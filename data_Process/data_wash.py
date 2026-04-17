@@ -1,87 +1,112 @@
-"""数据清洗与整理脚本，用于将原始数据集中的图像和掩膜文件按照指定的命名规则进行整理和重命名。"""
 import os
-import tqdm
-from PIL import Image
+import cv2
 import numpy as np
+import tqdm
+import random
 
-# 统一文件命名、格式，去除特殊字符，并添加前缀
-def unify_file(subdir,img_dir,mask_dir):
-    """统一文件命名、格式，去除特殊字符，并添加前缀"""
-    count = 0 # 计数器，用于生成新的文件名
-    prefix = subdir + "_" # 前缀
-    # 遍历图像文件夹中的所有图像文件
-    for img_file in tqdm.tqdm(os.listdir(img_dir), desc=f"处理 {subdir}命名"):
-        if img_file.lower().endswith(('.jpg', '.jpeg', '.png')):
-            # 根据旧的文件名构建掩膜文件的路径，假设掩膜文件与图像文件同名但扩展名为png
-            mask_file = os.path.splitext(img_file)[0] + ".png" # 掩膜文件名
-            mask_path = os.path.join(mask_dir, mask_file)
-
-            if os.path.exists(mask_path):
-                # 构建新的文件名，去除特殊字符并添加前缀
-                new_name = prefix + "{:04d}".format(count) # 生成新的文件名
-
-                new_img_name = new_name + ".jpg" # 生成新的图像文件名
-                new_mask_name = new_name + ".png" # 生成新的掩膜文件名
-
-                img_path = os.path.join(img_dir, img_file)
-                mask_path = os.path.join(mask_dir, mask_file)
-
-                new_img_path = os.path.join(img_dir, new_img_name)
-                new_mask_path = os.path.join(mask_dir, new_mask_name)
-                # 重命名文件
-                os.rename(img_path, new_img_path)
-                os.rename(mask_path, new_mask_path)
-
-                count += 1
-
-# 处理掩膜文件，检查其是否为前景为白色，背景为黑色的单通道图像，如果不是则进行转换
-def process_mask(subdir,mask_dir):
-    """处理掩膜文件，检查其是否为前景为白色，背景为黑色的单通道图像，如果不是则进行转换"""
-    from PIL import Image
-    # 遍历掩膜文件夹中的所有掩膜文件
-    for mask_file in tqdm.tqdm(os.listdir(mask_dir), desc=f"处理 {mask_dir}"):
-        mask_path = os.path.join(mask_dir, mask_file)
-        # 打开掩膜图像
-        mask = Image.open(mask_path).convert("L") # 转换为单通道灰度图
-
-        # 检查前景是否为白色，背景是否为黑色
-        # 如果白色占比较大，说明背景可能是白色，前景是黑色，需要反转
-        mask_array = np.array(mask)
-        if np.sum(mask_array == 255) > np.sum(mask_array == 0):
-            print("{} 掩膜前景为黑色，正在反转...".format(subdir))
-            mask_array = 255 - mask_array # 反转掩膜
-            mask = Image.fromarray(mask_array) # 转换回图像
+def mask_unify(mask_dir):
+    """对文件夹下的mask文件进行检查，确保是前景为255，背景为0的二值图像"""
+    binary_flag = True
+    need_diverse = False
+    # 随机读取一张mask，检查前景和背景的像素值分布，如果前景像素值较少，则将mask取反
+    sample_path = os.path.join(mask_dir, random.choice(os.listdir(mask_dir)))
+    sample_mask = cv2.imread(sample_path, cv2.IMREAD_GRAYSCALE)
+    if sample_mask is not None:
+        unique_values = np.unique(sample_mask)
+        if len(unique_values) == 2 and 0 in unique_values and 255 in unique_values:
+            pass
+        else:
+            binary_flag = False
+            print(f"Mask is not binary, will convert to binary: {mask_dir}")
         
-        # 检查前景是否为255的白色值，如果不是则进行二值化处理
-        max_value = np.max(mask_array)
-        if max_value != 255:
-            print("{} 掩膜前景值不为255，正在二值化...".format(subdir))
-            mask_array = (mask_array > 0).astype(np.uint8) * 255 # 二值化处理
-            mask = Image.fromarray(mask_array) # 转换回图像
+        if np.sum(sample_mask == 255) > np.sum(sample_mask == 0):
+            need_diverse = True
+            print(f"Foreground pixels are more than background pixels, will invert mask: {mask_dir}")
 
-        mask.save(mask_path) # 保存覆盖原文件
+    if binary_flag is True and need_diverse is False:
+        print(f"Mask is already binary and foreground pixels are more than background pixels, skip: {mask_dir}")
+        return
 
-# 统一图像尺寸
-def unify_size(subdir,img_dir,mask_dir,size=(1024, 1024)):
-    """统一图像尺寸"""
-    # 遍历图像文件夹中的所有图像文件
-    for img_file in tqdm.tqdm(os.listdir(img_dir), desc=f"处理 {subdir}图像尺寸"):
-        if img_file.lower().endswith(('.jpg', '.jpeg', '.png')):
-            # 根据旧的文件名构建掩膜文件的路径，假设掩膜文件与图像文件同名但扩展名为png
-            mask_file = os.path.splitext(img_file)[0] + ".png" # 掩膜文件名
-            mask_path = os.path.join(mask_dir, mask_file)
+    if binary_flag is False:
+        print(f"Converting mask to binary: {mask_dir}")
 
+        for filename in tqdm.tqdm(os.listdir(mask_dir), desc=f"Converting masks in {mask_dir}"):
+            if filename.endswith(".png"):
+                mask_path = os.path.join(mask_dir, filename)
+                mask = cv2.imread(mask_path, cv2.IMREAD_GRAYSCALE)
+                if mask is not None:
+                    _, mask = cv2.threshold(mask, 127, 255, cv2.THRESH_BINARY)
+                    cv2.imwrite(mask_path, mask)
+                else:
+                    print(f"Failed to read mask: {mask_path}, skip.")
+    if need_diverse is True:
+        print(f"Inverting mask: {mask_dir}")
+        for filename in tqdm.tqdm(os.listdir(mask_dir), desc=f"Inverting masks in {mask_dir}"):
+            if filename.endswith(".png"):
+                mask_path = os.path.join(mask_dir, filename)
+                mask = cv2.imread(mask_path, cv2.IMREAD_GRAYSCALE)
+                if mask is not None:
+                    mask = cv2.bitwise_not(mask)
+                    cv2.imwrite(mask_path, mask)
+                else:
+                    print(f"Failed to read mask: {mask_path}, skip.")
+
+
+def finename_unify(dataset_dir,output_path):
+    """对每个子文件夹下的图像和mask进行检查，重新命名为统一的格式："子文件夹名"_0001.jpg, "子文件夹名"_0001.png"""
+    img_dir = os.path.join(dataset_dir, "img")
+    mask_dir = os.path.join(dataset_dir, "gt")
+    if not os.path.isdir(img_dir) or not os.path.isdir(mask_dir):
+        print(f"Image or mask directory not found, skip: {dataset_dir}")
+        return
+    
+    for idx, filename in tqdm.tqdm(enumerate(os.listdir(img_dir)), desc=f"Renaming images in {img_dir}"):
+        if filename.lower().endswith((".jpg", ".jpeg")):
+            image_path = os.path.join(img_dir, filename)
+            mask_path = os.path.join(mask_dir, filename).replace(".jpg", ".png")
             if os.path.exists(mask_path):
-                img_path = os.path.join(img_dir, img_file)
-                # 打开图像和掩膜
-                img = Image.open(img_path)
-                mask = Image.open(mask_path)
+                new_image_name = f"{os.path.basename(dataset_dir)}_{idx+1:04d}.jpg"
+                new_mask_name = f"{os.path.basename(dataset_dir)}_{idx+1:04d}.png"
+                # 将图像和mask复制到输出目录，并重命名
+                new_image_path = os.path.join(output_path, "images", new_image_name)
+                new_mask_path = os.path.join(output_path, "masks", new_mask_name)
 
-                # 调整图像和掩膜的尺寸
-                img = img.resize(size, Image.Resampling.BILINEAR) # 使用双线性插值调整图像尺寸
-                mask = mask.resize(size, Image.Resampling.NEAREST) # 使用最近邻插值调整掩膜尺寸，保持掩膜的离散标签不变
+                image = cv2.imread(image_path, cv2.IMREAD_COLOR)
+                mask_img = cv2.imread(mask_path, cv2.IMREAD_GRAYSCALE)
+                if image is not None:
+                    cv2.imwrite(new_image_path, image)
+                else:
+                    print(f"Failed to read image: {image_path}, skip.")
+                if mask_img is not None:
+                    cv2.imwrite(new_mask_path, mask_img)
+                else:
+                    print(f"Failed to read mask: {mask_path}, skip.")
 
-                # 保存调整后的图像和掩膜
-                img.save(img_path)
-                mask.save(mask_path)
+            else:
+                print(f"Mask file not found for image: {image_path}, skip.")
 
+
+if __name__ == "__main__":
+    Source_path = "D:/Download/CodeSpace/SAM_Road_diseases/source"
+    output_path = "D:/Download/CodeSpace/SAM_Road_diseases/organized_data"
+
+    # 创建输出目录
+    os.makedirs(os.path.join(output_path, "images"), exist_ok=True)
+    os.makedirs(os.path.join(output_path, "masks"), exist_ok=True)
+
+    for subdir in os.listdir(Source_path): # 遍历source目录下的每个子文件夹,AEL,CFD等
+        subdir_path = os.path.join(Source_path, subdir)
+        if not os.path.isdir(subdir_path):
+            continue
+
+        # 对每个子文件夹下的mask进行检查，确保是前景为255，背景为0的二值图像
+        mask_dir = os.path.join(subdir_path, "gt")
+        if os.path.isdir(mask_dir):
+            mask_unify(mask_dir)
+        else:
+            print(f"Mask directory not found, skip: {mask_dir}")
+            continue
+
+        # 对每个子文件夹下的图像和mask进行检查，重新命名为统一的格式："子文件夹名"_0001.jpg, "子文件夹名"_0001.png
+        finename_unify(subdir_path, output_path)
+                

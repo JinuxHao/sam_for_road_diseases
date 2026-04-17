@@ -117,34 +117,30 @@ def split_files(all_files: Sequence[Any], train_ratio: float = 0.8, val_ratio: f
 
 if __name__ == "__main__":
     dataset_path = "D:/Download/CodeSpace/SAM_Road_diseases/dataset_with_prompt"
-    input_data_path = "D:/Download/CodeSpace/SAM_Road_diseases/source/essence_data"
+    input_data_path = "D:\\Download\\CodeSpace\\SAM_Road_diseases\\organized_data"
 
     checkpoint_path = "finetune/vit_model/sam_vit_b_01ec64.pth"
     sam_model = sam_model_registry["vit_b"](checkpoint=checkpoint_path)
     prompt_predictor = PromptPredictor(sam_model, SamPredictor(sam_model))
 
     all_pairs = []
-    for subdir in os.listdir(input_data_path):
-        subdir_path = os.path.join(input_data_path, subdir)
-        if not os.path.isdir(subdir_path):
+    image_dir = os.path.join(input_data_path, "images")
+    mask_dir = os.path.join(input_data_path, "masks")
+    if not os.path.isdir(image_dir) or not os.path.isdir(mask_dir):
+        print(f"Image or mask directory not found, skip: {input_data_path}")
+        exit(1)
+
+    for image_name in os.listdir(image_dir):
+        if not image_name.lower().endswith((".jpg", ".jpeg", ".png", ".bmp", ".tif", ".tiff")):
             continue
 
-        image_dir = os.path.join(subdir_path, "images")
-        mask_dir = os.path.join(subdir_path, "masks")
-        if not os.path.isdir(image_dir) or not os.path.isdir(mask_dir):
+        image_path = os.path.join(image_dir, image_name)
+        mask_path = resolve_mask_path(image_path, mask_dir)
+        if not os.path.exists(mask_path):
+            print(f"Mask file not found, skip: {mask_path}")
             continue
 
-        for image_name in os.listdir(image_dir):
-            if not image_name.lower().endswith((".jpg", ".jpeg", ".png", ".bmp", ".tif", ".tiff")):
-                continue
-
-            image_path = os.path.join(image_dir, image_name)
-            mask_path = resolve_mask_path(image_path, mask_dir)
-            if not os.path.exists(mask_path):
-                print(f"Mask file not found, skip: {mask_path}")
-                continue
-
-            all_pairs.append((image_path, mask_path))
+        all_pairs.append((image_path, mask_path))
 
     np.random.seed(110) # 固定随机种子，确保每次运行得到相同的训练/验证/测试划分
     np.random.shuffle(all_pairs)
@@ -181,7 +177,7 @@ if __name__ == "__main__":
                 prompts = prompt_predictor.generate_high_quality_prompts(
                     image_path, mask_path,
                     fg_sample_num=100,
-                    bg_sample_num=50,
+                    bg_sample_num=100,
                     top_k_fg=6,
                     top_k_bg=6, 
                     num_single_bboxes=3, # 每个实例生成的单一边界框数量

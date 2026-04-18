@@ -29,7 +29,7 @@ if PROJECT_ROOT not in sys.path:
 
 # 导入 SAM 相关模块
 from finetune.components.runtime import ensure_project_imports, load_sam_model
-ensure_project_imports(__file__)
+ensure_project_imports(PROJECT_ROOT)
 from segment_anything import SamPredictor #type: ignore
 
 

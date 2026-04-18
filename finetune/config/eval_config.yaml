@@ -20,6 +20,12 @@ visualization:
   "use_points": true
   "use_box": true
 
+  "enable_dataset_compare": true
+  "test_json_path": "D:\\Download\\CodeSpace\\SAM_Road_diseases\\dataset_with_prompt\\annotations\\test.json"
+  "dataset_metrics_json":
+  "dataset_vis_dir":
+  "samples_per_dataset": 5
+
 save_dir: "D:\\Download\\CodeSpace\\GitFiles\\sam_for_road_diseases\\finetune\\testdata"
 
         

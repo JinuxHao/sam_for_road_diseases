@@ -21,7 +21,12 @@ ensure_project_imports(__file__)
 
 from finetune.components.crack_hq_decoder import state_dict_has_hq_decoder
 from finetune.components.clDice import skeleton_recall_precision  # 导入 clDice 指标计算函数
-from finetune.components.sam_infer import sam_forward_batch
+from finetune.eval.shared_utils import (
+    build_error_map,
+    compute_confusion_elements,
+    denormalize_for_vis,
+    sam_forward,
+)
 
 
 
@@ -80,29 +85,11 @@ class EvaluationReport:
 # 指标计算工具函数
 # ─────────────────────────────────────────────────────────────────────────────
 
-def _compute_confusion_elements(pred: np.ndarray, gt: np.ndarray) -> Tuple[float, float, float, float]:
-    """
-    计算混淆矩阵的四个基本元素
-    Args:
-        pred: 二值预测掩码 (H, W)，值为 0/1
-        gt:   二值真值掩码 (H, W)，值为 0/1
-    Returns:
-        (TP, FP, FN, TN)
-    """
-    pred = pred.astype(bool)
-    gt = gt.astype(bool)
-    tp = float(np.logical_and(pred, gt).sum())
-    fp = float(np.logical_and(pred, ~gt).sum())
-    fn = float(np.logical_and(~pred, gt).sum())
-    tn = float(np.logical_and(~pred, ~gt).sum())
-    return tp, fp, fn, tn
-
-
 def compute_all_metrics(pred: np.ndarray, gt: np.ndarray, 
                         image_id: str = "") -> SampleMetrics:
     """一次性计算所有指标，返回 SampleMetrics"""
 
-    tp, fp, fn, tn = _compute_confusion_elements(pred, gt)
+    tp, fp, fn, tn = compute_confusion_elements(pred, gt)
     total = tp + fp + fn + tn + 1e-7
     eps = 1e-7
 
@@ -116,79 +103,6 @@ def compute_all_metrics(pred: np.ndarray, gt: np.ndarray,
         specificity=tn / (tn + fp + eps),
         accuracy=(tp + tn) / total,
     )
-
-
-# ─────────────────────────────────────────────────────────────────────────────
-# SAM 前向推理辅助函数
-# ─────────────────────────────────────────────────────────────────────────────
-
-def sam_forward(
-    sam_model,
-    batch: Dict,
-    device: torch.device,
-    use_prompt_from_batch: bool = True,
-) -> torch.Tensor:
-    """
-    对一个 batch 执行 SAM 前向推理，返回二值掩码张量。
-
-    支持 batch 中包含以下字段（与本仓库 SAMDataset 输出兼容）：
-        - image:        (B, 3, H, W) 图像张量（已按 SAM 均值方差 normalize）
-        - mask:         (B, 1, H, W) 真值掩码（用于计算指标，不参与推理）
-        - point_coords: (B, N, 2)   点坐标（可选）
-        - point_labels: (B, N)      点标签（可选）
-        - boxes/bbox:   (B, 4)      边界框 XYXY（可选；兼容两种 key）
-
-    Returns:
-        pred_masks: (B, H, W) 二值预测掩码，dtype=torch.bool
-    """
-    images = batch["image"].to(device)  # (B,3,H,W)
-
-    point_coords = batch.get("point_coords", None) if use_prompt_from_batch else None
-    point_labels = batch.get("point_labels", None) if use_prompt_from_batch else None
-    boxes = None
-    if use_prompt_from_batch:
-        if "boxes" in batch:
-            boxes = batch.get("boxes", None)
-        elif "bbox" in batch:
-            boxes = batch.get("bbox", None)
-
-    return sam_forward_batch(
-        sam_model=sam_model,
-        images=images,
-        point_coords=point_coords,
-        point_labels=point_labels,
-        boxes=boxes,
-        # 评测在 resize 后空间进行，保持输出与 gt 同尺寸
-        input_size=tuple(images.shape[-2:]),
-        original_size=tuple(images.shape[-2:]),
-    )
-
-
-def denormalize_for_vis(img_chw: torch.Tensor, sam_model) -> np.ndarray:
-    """将 Dataset 输出的 normalize 后图像反归一化到 0..1，便于可视化。
-
-    约定：Dataset 使用与 SAM preprocess 等价的 normalize：
-        (img/255 - mean01) / std01
-    所以反归一化为：
-        img01 = img_norm * std01 + mean01
-    """
-    img = img_chw.detach().float().permute(1, 2, 0).cpu().numpy()
-
-    mean = getattr(sam_model, "pixel_mean", None)
-    std = getattr(sam_model, "pixel_std", None)
-    if mean is None or std is None:
-        mean01 = np.array([123.675, 116.28, 103.53], dtype=np.float32) / 255.0
-        std01 = np.array([58.395, 57.12, 57.375], dtype=np.float32) / 255.0
-    else:
-        if torch.is_tensor(mean):
-            mean = mean.detach().cpu().view(-1).numpy()
-        if torch.is_tensor(std):
-            std = std.detach().cpu().view(-1).numpy()
-        mean01 = np.asarray(mean, dtype=np.float32).reshape(3) / 255.0
-        std01 = np.asarray(std, dtype=np.float32).reshape(3) / 255.0
-
-    img01 = img * std01 + mean01
-    return np.clip(img01, 0.0, 1.0)
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -243,22 +157,6 @@ def visualize_sample(image: np.ndarray, pred_mask: np.ndarray, gt_mask: np.ndarr
     plt.tight_layout()
     plt.savefig(save_path, dpi=120, bbox_inches="tight")
     plt.close(fig)
-
-
-def build_error_map(pred_mask: np.ndarray, gt_mask: np.ndarray) -> np.ndarray:
-    """构建误差图：绿=TP，红=FP，蓝=FN，黑=TN。"""
-    pred_bool = pred_mask.astype(bool)
-    gt_bool = gt_mask.astype(bool)
-
-    error_map = np.zeros((*gt_bool.shape, 3), dtype=np.uint8)
-    tp_mask = np.logical_and(pred_bool, gt_bool)
-    fp_mask = np.logical_and(pred_bool, ~gt_bool)
-    fn_mask = np.logical_and(~pred_bool, gt_bool)
-
-    error_map[tp_mask] = [0, 200, 0]       # 绿：TP
-    error_map[fp_mask] = [200, 0, 0]       # 红：FP
-    error_map[fn_mask] = [0, 0, 200]       # 蓝：FN
-    return error_map
 
 
 def visualize_error_map_comparison(
